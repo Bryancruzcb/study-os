@@ -1,8 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { SERVER_PROBLEM } from '../errors'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import { api, type ConceptStats } from '../api'
+import { announceFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 import { renderInCourse } from '../test/render'
 import DashboardPage from './DashboardPage'
 
@@ -223,4 +225,39 @@ test('shows an alert when the dashboard load fails, and tries again', async () =
   await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
   expect(await path()).toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+test('a fresher dashboard that lands after a saved copy was shown repaints the numbers without a reload', async () => {
+  renderInCourse(<DashboardPage />, 'dashboard')
+  await waitFor(() => expect(figure('to work on')).toHaveTextContent('2'))
+  const loads = vi.mocked(api.dashboard).mock.calls.length
+
+  // Routing was answered right since the copy was saved
+  const fresher = concepts.map(c => (c.conceptId === 7 ? { ...c, streak: 1, attempts: 3, correct: 2 } : c))
+  act(() => announceFresh(readKeys.dashboard(1), { dueToday: 2, concepts: fresher }))
+
+  expect(figure('to work on')).toHaveTextContent('1')
+  expect(figure('correct, 5 of 8 answers')).toHaveTextContent('63%')
+  expect(vi.mocked(api.dashboard).mock.calls.length).toBe(loads)
+})
+
+test('a fresher answer for another course is not this page\'s', async () => {
+  renderInCourse(<DashboardPage />, 'dashboard')
+  await waitFor(() => expect(figure('to work on')).toHaveTextContent('2'))
+
+  act(() => announceFresh(readKeys.dashboard(2), { dueToday: 0, concepts: [] }))
+
+  expect(figure('to work on')).toHaveTextContent('2')
+})
+
+test('fresher exams and lectures repaint the plan the same way', async () => {
+  renderInCourse(<DashboardPage />, 'dashboard')
+  await waitFor(() => expect(figure('to work on')).toHaveTextContent('2'))
+  expect(screen.queryByText('Midterm 2')).not.toBeInTheDocument()
+
+  act(() => announceFresh(readKeys.exams(1), [
+    { id: 3, name: 'Midterm 2', date: '2099-05-01', lectureIds: [], status: 'upcoming', plan: null },
+  ]))
+
+  expect(await screen.findByText('Midterm 2')).toBeInTheDocument()
 })

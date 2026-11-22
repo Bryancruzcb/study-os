@@ -1,5 +1,9 @@
-import { markSignedOut } from './auth'
-import { OFFLINE, SERVER_PROBLEM, failureMessage } from './errors'
+import { readKeys } from './offline/keys'
+import { outbox } from './offline/outbox'
+import { dropCopy, read, saveCopy } from './offline/saved'
+import { AUTH_CHECK_TIMEOUT_MS, GRADE_TIMEOUT_MS } from './offline/timing'
+import { failure, readJson, request, requireOnline } from './offline/transport'
+import { ApiFailure } from './errors'
 
 export interface Course { id: number; name: string; term: string }
 export interface CourseOverview {
@@ -80,131 +84,94 @@ export interface ExamPlan { daysLeft: number; reviewDays: number; lastNewDay: st
 export interface Exam { id: number; name: string; date: string; lectureIds: number[]; status: 'upcoming' | 'today' | 'past'; plan: ExamPlan | null }
 export interface ExamInput { name: string; date: string; lectureIds: number[] }
 
-// A 200 that is not JSON means the request never reached the backend: the vite dev
-// server answers an unproxied /api path with index.html. res.json() would report that
-// as "Unexpected token '<'", which says nothing about the cause, so the console names it
-// and the page gets the plain sentence.
-async function readJson<T>(res: Response, url: string): Promise<T> {
-  const type = res.headers.get('content-type') ?? ''
-  if (!type.includes('application/json')) {
-    console.debug(
-      `${url} answered with ${type || 'no content type'}, not JSON. The backend on :8080 is ` +
-      `either down or not proxied — a vite dev server started before the /api proxy was ` +
-      `configured serves index.html here and needs a restart.`)
-    throw new Error(SERVER_PROBLEM)
-  }
-  return res.json()
+/* A read asks the server and waits READ_TIMEOUT_MS at most. */
+async function get<T>(url: string, timeoutMs?: number | null): Promise<T> {
+  const res = await request(url, {}, timeoutMs)
+  if (!res.ok) throw await failure(res, url)
+  return readJson<T>(res, url)
 }
 
-/* Every call goes through here. A write carries the CSRF token the server planted in a cookie, which
-   a page on another site cannot read, and a 401 means the session is gone, so the page goes back to
-   the sign-in form in shell/AuthGate. */
-async function send(url: string, init: RequestInit = {}): Promise<Response> {
-  const headers = new Headers(init.headers)
-  const method = (init.method ?? 'GET').toUpperCase()
-  if (method !== 'GET' && method !== 'HEAD') {
-    const token = csrfToken()
-    if (token) headers.set('X-XSRF-TOKEN', token)
-  }
-  let res: Response
-  try {
-    res = await fetch(url, { ...init, headers })
-  } catch (cause) {
-    // fetch throws only when no answer came back at all: offline, or the server is down
-    console.debug(`${method} ${url} got no answer`, cause)
-    throw new Error(OFFLINE)
-  }
-  if (res.status === 401) markSignedOut()
+/* A read whose answer is saved for the signed-in account (offline/reads.ts has the policy): shown
+   from the saved copy when the network is slow or gone, and announced under its address when a
+   fresher answer lands. To save another read, give its address a name in offline/keys.ts and
+   fetch it through here. */
+function cached<T>(url: string): Promise<T> {
+  return read<T>(url, () => get<T>(url))
+}
+
+/* A change the server has to take now. It is turned down before it is sent while the app is not
+   online, because sending it twice is not safe and nothing replays it; a change that can wait
+   goes through the outbox instead (offline/outbox.ts). `timeoutMs` null waits as long as it takes. */
+async function write(url: string, init: RequestInit, timeoutMs?: number | null): Promise<Response> {
+  requireOnline()
+  const res = await request(url, init, timeoutMs)
+  if (!res.ok) throw await failure(res, url)
   return res
 }
 
-/* read fresh on every write, because signing in replaces the token */
-function csrfToken(): string | null {
-  const match = /(?:^|;\s*)XSRF-TOKEN=([^;]*)/.exec(document.cookie)
-  return match ? decodeURIComponent(match[1]) : null
-}
-
-/* A failed response as the Error a page shows. The server turns a request down with
-   {"error": "<a sentence for the page>"}, and that sentence wins; a response without one, such as a
-   proxy's error page, gets a sentence chosen by its status. The status and URL go to the console. */
-async function failure(res: Response, url: string): Promise<Error> {
-  let sent: string | null = null
-  try {
-    const body: unknown = await res.json()
-    if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') sent = body.error
-  } catch {
-    // no JSON body, so the status decides
-  }
-  console.debug(`${res.status} ${url}`)
-  return new Error(failureMessage(res.status, sent))
-}
+const json = (method: 'POST' | 'PUT', body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
 
 async function account(url: string, body: unknown): Promise<string> {
-  const res = await send(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!res.ok) throw await failure(res, url)
+  const res = await write(url, json('POST', body))
   return (await readJson<{ username: string }>(res, url)).username
 }
 
-async function get<T>(url: string): Promise<T> {
-  const res = await send(url)
-  if (!res.ok) throw await failure(res, url)
-  return readJson<T>(res, url)
-}
-
-async function post<T = unknown>(url: string, body: unknown): Promise<T> {
-  const res = await send(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!res.ok) throw await failure(res, url)
-  return readJson<T>(res, url)
+async function post<T = unknown>(url: string, body: unknown, timeoutMs?: number | null): Promise<T> {
+  return readJson<T>(await write(url, json('POST', body), timeoutMs), url)
 }
 
 async function put<T = unknown>(url: string, body: unknown): Promise<T> {
-  const res = await send(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!res.ok) throw await failure(res, url)
-  return readJson<T>(res, url)
+  return readJson<T>(await write(url, json('PUT', body)), url)
 }
 
 /* a PUT that answers 204 with no body */
 async function putEmpty(url: string, body: unknown): Promise<void> {
-  const res = await send(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!res.ok) throw await failure(res, url)
+  await write(url, json('PUT', body))
 }
 
 /* a delete answers 204 with no body, so there is nothing to read */
 async function remove(url: string): Promise<void> {
-  const res = await send(url, { method: 'DELETE' })
-  if (!res.ok) throw await failure(res, url)
+  await write(url, { method: 'DELETE' })
 }
 
+/* an upload is as slow as the file is big, so it has no timeout */
 async function uploadFile<T = unknown>(url: string, file: File): Promise<T> {
   const form = new FormData()
   form.append('file', file)
-  const res = await send(url, { method: 'POST', body: form })
-  if (!res.ok) throw await failure(res, url)
-  return readJson<T>(res, url)
+  return readJson<T>(await write(url, { method: 'POST', body: form }, null), url)
+}
+
+/* The quiz run is the one write that waits today. It is a PUT of the whole run, so sending it
+   twice is harmless and the newest queued copy replaces an older one. Ending a run is the DELETE
+   of the same row and waits in the same place, so the two always reach the server in order. A
+   later write registers itself the same way: a kind here, then outbox.enqueue where it is made. */
+const QUIZ_PROGRESS = 'quiz-progress'
+outbox.register(QUIZ_PROGRESS, {
+  what: 'your quiz progress',
+  answers: queued => (queued.method === 'PUT' ? Object.keys((queued.body as QuizRun).answers).length : 0),
+  // the run the page saved was refused, so it must not come back as the saved copy
+  onDropped: queued => { void dropCopy(queued.path) },
+})
+
+/* the page's copy first, so the next read of the run is this one and not the server's older
+   one, then the outbox */
+async function queueQuizProgress(courseId: number, run: QuizRun | null): Promise<void> {
+  const url = readKeys.quizProgress(courseId)
+  await saveCopy(url, run)
+  await outbox.enqueue({ kind: QUIZ_PROGRESS, method: run ? 'PUT' : 'DELETE', path: url, body: run, replaceKey: url })
 }
 
 export const api = {
   auth: {
     config: () => get<{ inviteRequired: boolean }>('/api/auth/config'),
-    /* who this session belongs to, or null when nobody is signed in */
+    /* who this session belongs to, or null when nobody is signed in. Only a 401 is null: no
+       answer, a timeout or a server error throws, and the gate keeps a remembered account open */
     me: async (): Promise<string | null> => {
-      const res = await send('/api/auth/me')
+      const res = await request('/api/auth/me', {}, AUTH_CHECK_TIMEOUT_MS)
       if (res.status === 401) return null
       if (!res.ok) throw await failure(res, '/api/auth/me')
       return (await readJson<{ username: string }>(res, '/api/auth/me')).username
@@ -214,61 +181,68 @@ export const api = {
       account('/api/auth/signup', { username, password, inviteCode }),
     /* starts a reset: returns the one-time token the set-new-password step sends back */
     forgotPassword: async (username: string, inviteCode: string): Promise<string> => {
-      const res = await send('/api/auth/forgot-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, inviteCode }),
-      })
-      if (!res.ok) throw await failure(res, '/api/auth/forgot-password')
+      const res = await write('/api/auth/forgot-password', json('POST', { username, inviteCode }))
       return (await readJson<{ resetToken: string }>(res, '/api/auth/forgot-password')).resetToken
     },
     resetPassword: (token: string, password: string) =>
       account('/api/auth/reset-password', { token, password }),
+    /* always sent, even when the app thinks it is offline: a sign-out that never reaches the
+       server leaves the session alive there, so it gets every chance to */
     logout: async (): Promise<void> => {
-      await send('/api/auth/logout', { method: 'POST' })
+      const res = await request('/api/auth/logout', { method: 'POST' })
+      if (!res.ok) throw await failure(res, '/api/auth/logout')
     },
   },
-  overview: () => get<CourseOverview[]>('/api/courses/overview'),
+  overview: () => cached<CourseOverview[]>(readKeys.overview()),
   createCourse: (name: string, term: string) => post<Course>('/api/courses', { name, term }),
   setArchived: (courseId: number, archived: boolean) => putEmpty(`/api/courses/${courseId}/archived`, { archived }),
   /* a new name and term; the server trims both and turns down a blank one */
   updateCourse: (courseId: number, name: string, term: string) => putEmpty(`/api/courses/${courseId}`, { name, term }),
   /* the course and everything in it: lectures, questions, attempts, exams, the saved quiz */
   deleteCourse: (courseId: number) => remove(`/api/courses/${courseId}`),
-  bank: (courseId: number) => get<ConceptWithQuestions[]>(`/api/courses/${courseId}/bank`),
+  bank: (courseId: number) => cached<ConceptWithQuestions[]>(readKeys.bank(courseId)),
   /* more questions for selected concepts, written from those lectures' slides only */
   generateMore: (courseId: number, body: { conceptIds: number[]; count: number; types: 'MC' | 'SHORT_ANSWER' | 'BOTH' }) =>
-    post<Question[]>(`/api/courses/${courseId}/bank/generate`, body),
+    post<Question[]>(`/api/courses/${courseId}/bank/generate`, body, null),
   upload: (courseId: number, file: File) => uploadFile<Material>(`/api/courses/${courseId}/materials`, file),
   material: (id: number) => get<Material>(`/api/materials/${id}`),
   retire: (questionId: number) => post(`/api/questions/${questionId}/retire`, {}),
   restore: (questionId: number) => post(`/api/questions/${questionId}/restore`, {}),
   next: async (courseId: number): Promise<StudyQuestion | null> => {
-    const res = await send(`/api/study/next?courseId=${courseId}`)
+    const res = await request(`/api/study/next?courseId=${courseId}`)
     if (res.status === 204) return null
     if (!res.ok) throw await failure(res, '/api/study/next')
     return readJson<StudyQuestion>(res, '/api/study/next')
   },
   answer: (body: { questionId: number; answerIndex?: number; answerText?: string }) =>
-    post<AnsweredAttempt>('/api/study/answer', body),
+    post<AnsweredAttempt>('/api/study/answer', body, GRADE_TIMEOUT_MS),
   override: (attemptId: number) => post<Attempt>(`/api/study/attempts/${attemptId}/override`, {}),
   selfGrade: (attemptId: number, correct: boolean) => post<Attempt>(`/api/study/attempts/${attemptId}/self-grade`, { correct }),
-  quiz: (courseId: number) => get<QuizQuestion[]>(`/api/courses/${courseId}/quiz`),
-  /* the saved quiz run for this course, or null when none has been started yet */
+  quiz: (courseId: number) => cached<QuizQuestion[]>(readKeys.quiz(courseId)),
+  /* the saved quiz run for this course, or null when none has been started yet. A run still
+     waiting in the outbox is newer than anything the server holds, so it is the answer */
   quizProgress: async (courseId: number): Promise<QuizRun | null> => {
-    const url = `/api/courses/${courseId}/quiz/progress`
-    const res = await send(url)
-    if (res.status === 204) return null
-    if (!res.ok) throw await failure(res, url)
-    return readJson<QuizRun>(res, url)
+    const url = readKeys.quizProgress(courseId)
+    const waiting = await outbox.waiting(url)
+    if (waiting) return waiting.body as QuizRun | null
+    return read<QuizRun | null>(url, async () => {
+      const res = await request(url)
+      if (res.status === 204) return null
+      if (!res.ok) throw await failure(res, url)
+      return readJson<QuizRun>(res, url)
+    })
   },
-  saveQuizProgress: (courseId: number, run: QuizRun) =>
-    put<QuizRun>(`/api/courses/${courseId}/quiz/progress`, run),
-  clearQuizProgress: (courseId: number) => remove(`/api/courses/${courseId}/quiz/progress`),
+  /* both resolve once the change is safe in this browser; the outbox sends it, now when the
+     server can be reached and later when it cannot */
+  saveQuizProgress: async (courseId: number, run: QuizRun): Promise<QuizRun> => {
+    await queueQuizProgress(courseId, run)
+    return run
+  },
+  clearQuizProgress: (courseId: number) => queueQuizProgress(courseId, null),
   review: (questionId: number) => get<QuestionReview>(`/api/questions/${questionId}/review`),
-  dashboard: (courseId: number) => get<Dashboard>(`/api/dashboard?courseId=${courseId}`),
-  lectures: (courseId: number) => get<Lecture[]>(`/api/courses/${courseId}/lectures`),
-  exams: (courseId: number) => get<Exam[]>(`/api/courses/${courseId}/exams`),
+  dashboard: (courseId: number) => cached<Dashboard>(readKeys.dashboard(courseId)),
+  lectures: (courseId: number) => cached<Lecture[]>(readKeys.lectures(courseId)),
+  exams: (courseId: number) => cached<Exam[]>(readKeys.exams(courseId)),
   createExam: (courseId: number, body: ExamInput) => post<Exam>(`/api/courses/${courseId}/exams`, body),
   updateExam: (examId: number, body: ExamInput) => put<Exam>(`/api/exams/${examId}`, body),
   deleteExam: (examId: number) => remove(`/api/exams/${examId}`),
@@ -285,8 +259,10 @@ async function uploadPhotoSet(courseId: number, name: string, photos: readonly F
   const form = new FormData()
   form.append('name', name)
   for (const photo of photos) form.append('files', photo, photo.name)
-  const res = await send(url, { method: 'POST', body: form })
-  if (res.status === 413) throw new Error('The photos are too big to send together. Send them as two smaller sets.')
+  // as with one file, no timeout: fifty photos take as long as they take
+  requireOnline()
+  const res = await request(url, { method: 'POST', body: form }, null)
+  if (res.status === 413) throw new ApiFailure('refused', 'The photos are too big to send together. Send them as two smaller sets.', 413)
   if (!res.ok) throw await failure(res, url)
   return readJson<Material>(res, url)
 }

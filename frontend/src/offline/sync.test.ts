@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, vi } from 'vitest'
+import { setUser } from '../auth'
+import { ApiFailure } from '../errors'
+import { getConnection, reportOutcome } from './connection'
+import { onFresh } from './fresh'
+import { outbox } from './outbox'
+import { getStaleSince, read, resetStale, savedCopy } from './saved'
+import { getStore, memoryStore, setStore } from './store'
+import { forgetAccount, startSync } from './sync'
+import { OUTBOX_RETRY_MS, PING_RETRY_MS, STALE_RETRY_MS } from './timing'
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+const noNetwork = () => vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+const flush = () => vi.advanceTimersByTimeAsync(0)
+
+let stop: () => void
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+  setStore(memoryStore())
+  setUser(null)
+  reportOutcome('answered')
+  resetStale()
+  outbox.register('test-answer', { what: 'an answer' })
+  stop = () => {}
+})
+
+afterEach(async () => {
+  stop()
+  setUser(null)
+  await outbox.reload()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+test('signing in clears every other account\'s saved data and keeps this account\'s', async () => {
+  await getStore().set('u:ana:read:/api/courses/overview', { value: ['ana\'s'], savedAt: 1 })
+  await getStore().set('u:bryan:read:/api/courses/overview', { value: ['bryan\'s'], savedAt: 1 })
+  stop = startSync()
+
+  setUser('bryan')
+  await flush()
+
+  expect(await getStore().keys()).toEqual(['u:bryan:read:/api/courses/overview'])
+})
+
+test('signing out forgets the account\'s saved reads and waiting writes; a session the server ended keeps them', async () => {
+  vi.stubGlobal('fetch', noNetwork())
+  stop = startSync()
+  setUser('bryan')
+  await flush()
+  await read('/api/courses/overview', async () => ['CS 149'])
+  await outbox.enqueue({ kind: 'test-answer', method: 'POST', path: '/api/study/answer', body: { n: 1 } })
+  await outbox.drain()
+
+  // the server's 401: the page forgets who is signed in, the browser keeps the data
+  setUser(null)
+  await flush()
+  expect((await getStore().keys()).filter(key => key.startsWith('u:bryan:'))).toHaveLength(2)
+  expect(outbox.getState().writes).toBe(0)
+
+  setUser('bryan')
+  await flush()
+  expect(outbox.getState().writes).toBe(1)
+
+  // Sign out
+  setUser(null)
+  await forgetAccount('bryan')
+  expect(await getStore().keys()).toEqual([])
+})
+
+/* bryan answered while offline, and the page was closed before the answer could be sent */
+async function leaveOneWriteWaiting() {
+  vi.stubGlobal('fetch', noNetwork())
+  setUser('bryan')
+  await outbox.enqueue({ kind: 'test-answer', method: 'POST', path: '/api/study/answer', body: { n: 1 } })
+  await outbox.drain()
+  setUser(null)
+}
+
+test("an account's waiting writes are loaded and sent when it signs in", async () => {
+  await leaveOneWriteWaiting()
+  const fetchMock = vi.fn().mockImplementation(async () => json({}))
+  vi.stubGlobal('fetch', fetchMock)
+  reportOutcome('answered')
+  stop = startSync()
+
+  setUser('bryan')
+  await flush()
+
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/study/answer'])
+  expect(outbox.getState().writes).toBe(0)
+})
+
+test('while the server cannot be reached they wait, and go out when the connection comes back', async () => {
+  await leaveOneWriteWaiting()
+  const fetchMock = noNetwork()
+  vi.stubGlobal('fetch', fetchMock)
+  stop = startSync()
+  setUser('bryan')
+  await flush()
+  expect(getConnection()).toBe('offline')
+  expect(outbox.getState().writes).toBe(1)
+  // nothing is sent while offline: only the ping is asked
+  expect(fetchMock.mock.calls.every(([url]) => url === '/api/ping')).toBe(true)
+
+  fetchMock.mockImplementation(async () => json({}))
+  await vi.advanceTimersByTimeAsync(PING_RETRY_MS)
+  await flush()
+
+  expect(getConnection()).toBe('online')
+  expect(fetchMock.mock.calls.map(([url]) => url)).toContain('/api/study/answer')
+  expect(outbox.getState().writes).toBe(0)
+})
+
+test('a write the server could not take yet is tried again on the interval while online', async () => {
+  const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status: 500 }))
+  vi.stubGlobal('fetch', fetchMock)
+  stop = startSync()
+  setUser('bryan')
+  await flush()
+  await outbox.enqueue({ kind: 'test-answer', method: 'POST', path: '/api/study/answer', body: { n: 1 } })
+  await outbox.drain()
+  expect(outbox.getState()).toMatchObject({ writes: 1, stalled: true })
+  const tries = fetchMock.mock.calls.length
+
+  fetchMock.mockImplementation(async () => json({}))
+  await vi.advanceTimersByTimeAsync(OUTBOX_RETRY_MS)
+  await flush()
+
+  expect(fetchMock.mock.calls.length).toBe(tries + 1)
+  expect(outbox.getState().writes).toBe(0)
+})
+
+test('when the connection comes back, a saved copy that stood in is asked for again and the answer announced', async () => {
+  stop = startSync()
+  setUser('bryan')
+  await flush()
+  await read('/api/courses/overview', async () => ['old'])
+  vi.stubGlobal('fetch', noNetwork())
+  const load = vi.fn<() => Promise<string[]>>()
+    .mockRejectedValueOnce(new ApiFailure('offline', 'no answer'))
+    .mockResolvedValueOnce(['new'])
+  reportOutcome('unreachable')
+  await expect(read('/api/courses/overview', load)).resolves.toEqual(['old'])
+  expect(getStaleSince()).not.toBeNull()
+  const heard = vi.fn()
+  const unhear = onFresh('/api/courses/overview', heard)
+
+  reportOutcome('answered')
+  await flush()
+
+  expect(heard).toHaveBeenCalledExactlyOnceWith(['new'])
+  expect(getStaleSince()).toBeNull()
+  expect((await savedCopy('/api/courses/overview'))?.value).toEqual(['new'])
+  unhear()
+})
+
+test('a copy shown because the server answered with an error is asked for again on a timer', async () => {
+  stop = startSync()
+  setUser('bryan')
+  await flush()
+  await read('/api/dashboard?courseId=1', async () => ({ dueToday: 1 }))
+  const load = vi.fn<() => Promise<{ dueToday: number }>>()
+    .mockRejectedValueOnce(new ApiFailure('server', 'a problem on the server', 500))
+    .mockResolvedValueOnce({ dueToday: 2 })
+  await read('/api/dashboard?courseId=1', load)
+  expect(getStaleSince()).not.toBeNull()
+  const heard = vi.fn()
+  const unhear = onFresh('/api/dashboard?courseId=1', heard)
+
+  await vi.advanceTimersByTimeAsync(STALE_RETRY_MS)
+
+  expect(heard).toHaveBeenCalledExactlyOnceWith({ dueToday: 2 })
+  expect(getStaleSince()).toBeNull()
+  unhear()
+})
+
+test('after it is stopped, nothing follows the account or the connection', async () => {
+  await getStore().set('u:ana:read:/k', { value: 1, savedAt: 1 })
+  startSync()()
+  setUser('bryan')
+  await flush()
+  expect(await getStore().keys()).toEqual(['u:ana:read:/k'])
+})

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, type CourseOverview } from '../api'
 import { messageOf } from '../errors'
+import { useFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 
 export interface CoursesState {
   courses: CourseOverview[] | null
@@ -18,6 +20,8 @@ export function useCourses(): CoursesState {
   useEffect(() => {
     api.overview().then(setCourses).catch(e => setError(messageOf(e)))
   }, [])
+  // a saved copy was shown while the network was slow or gone; this is the answer that followed
+  useFresh(readKeys.overview(), setCourses)
 
   const refresh = useCallback(
     () => api.overview().then(setCourses).catch(() => undefined),

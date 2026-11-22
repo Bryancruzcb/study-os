@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type Exam, type ExamInput, type Lecture } from '../api'
 import { messageOf } from '../errors'
+import { useFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 import { dayLabel } from '../dates'
 import Icon from '../icons'
 import { lectureName } from '../lectures'
@@ -57,6 +59,9 @@ export default function Exams({ courseId, courseName, onChange, lecturesLanded =
     // oxlint-disable-next-line react/set-state-in-effect
     load()
   }, [load, lecturesLanded])
+  // either list may have come from a saved copy; the answer that follows repaints it
+  useFresh(readKeys.exams(courseId), setExams)
+  useFresh(readKeys.lectures(courseId), setLectures)
 
   function close() {
     landOnHeading.current = true

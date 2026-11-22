@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import { api } from './api'
-import { clearInvite, getInvite, getUser, setUser, takeInviteFromLink } from './auth'
+import { USER_KEY, clearInvite, getInvite, getUser, markSignedOut, setUser, takeInviteFromLink } from './auth'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -80,4 +80,33 @@ test('a refused reset throws the sentence the server wrote', async () => {
 
   await expect(api.auth.resetPassword('dead', 'new password')).rejects.toThrow(
     'That reset code was not accepted.')
+})
+
+test('the signed-in account is remembered in this browser, and forgotten when it signs out or the session ends', () => {
+  setUser('bryan')
+  expect(localStorage.getItem(USER_KEY)).toBe('bryan')
+
+  markSignedOut()
+  expect(localStorage.getItem(USER_KEY)).toBeNull()
+})
+
+test('the next visit starts with the remembered account, before the server has said anything', async () => {
+  localStorage.setItem(USER_KEY, 'bryan')
+  vi.resetModules()
+  const nextVisit = await import('./auth')
+  expect(nextVisit.getUser()).toBe('bryan')
+
+  localStorage.removeItem(USER_KEY)
+  vi.resetModules()
+  expect((await import('./auth')).getUser()).toBeNull()
+})
+
+test('a call that fails without a 401 leaves the account signed in', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+  await expect(api.auth.me()).rejects.toThrow()
+  expect(getUser()).toBe('bryan')
+
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(new Response(null, { status: 500 }))))
+  await expect(api.auth.me()).rejects.toThrow()
+  expect(getUser()).toBe('bryan')
 })

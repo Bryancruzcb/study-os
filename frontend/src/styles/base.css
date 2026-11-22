@@ -10,6 +10,12 @@ html {
 
 body {
   margin: 0;
+  /* the page runs edge to edge on a phone (viewport-fit=cover in index.html), so it keeps clear
+     of the notch and the home bar itself; each inset is zero everywhere else */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  /* nothing is meant to be wider than the screen; if a long word ever is, the page still does
+     not slide sideways. clip, not hidden, so sticky panels keep working */
+  overflow-x: clip;
   background: var(--page);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -612,4 +618,14 @@ button {
 
 input[type='checkbox'] {
   accent-color: var(--accent-strong);
+}
+
+/* A finger needs more room than a mouse pointer: on a touch screen the controls a thumb uses
+   often are at least 44px tall. A mouse keeps the tighter sizes above. */
+@media (pointer: coarse) {
+  .tab,
+  .toggle,
+  .btn--micro {
+    min-height: 44px;
+  }
 }

@@ -12,6 +12,8 @@
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 44px);
+  /* the screen with the browser's bar showing, where a phone or tablet has one */
+  max-height: calc(100dvh - 44px);
   padding: 10px;
   overflow-y: auto;
   background: var(--card);
@@ -423,4 +425,10 @@
 .crow-check input {
   width: 18px;
   height: 18px;
+}
+
+@media (pointer: coarse) {
+  .disclose {
+    min-height: 44px;
+  }
 }

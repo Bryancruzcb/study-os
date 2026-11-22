@@ -326,6 +326,9 @@
 .gate {
   display: grid;
   min-height: 100vh;
+  /* dvh is the screen with the browser's bar showing, so the card centres in what can be seen;
+     the insets are the body's padding on a phone with a notch */
+  min-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   place-items: center;
   padding: 24px var(--gutter);
 }
@@ -471,5 +474,89 @@
 @media (prefers-reduced-motion: reduce) {
   .drop-overlay {
     animation: none;
+  }
+}
+
+/* ---- how the app stands with the server --------------------------------------- */
+
+/* one calm line above every page: offline, waking, answers waiting to sync. The region is always
+   in the tree so its first line is read out, and takes no room while it is empty */
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px var(--gutter);
+  background: var(--sunken);
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.banner:empty {
+  display: none;
+}
+
+/* a saved change the server refused: the flag wash, an icon and the words say it */
+.banner--flag {
+  flex-wrap: wrap;
+  background: var(--flag-wash);
+  color: var(--ink);
+}
+
+.banner--flag .icon {
+  color: var(--flag);
+}
+
+.banner--flag p {
+  white-space: pre-line;
+}
+
+/* ---- before the page knows who is signed in ----------------------------------- */
+
+/* the top bar's two controls as boxes; index.html draws the same ones before any script runs
+   (shell/BootSkeleton.tsx) */
+.boot-link {
+  width: 88px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+}
+
+.boot-toggle {
+  width: 40px;
+  height: 40px;
+  margin-left: auto;
+  border-radius: var(--radius-pill);
+}
+
+.boot-note {
+  margin-top: 8px;
+  color: var(--ink-soft);
+  font-size: 16px;
+}
+
+/* a touch screen: the bar's controls and the course head's small ones grow to 44px */
+@media (pointer: coarse) {
+  .nav-links a,
+  .course-back,
+  .course-menu-item {
+    min-height: 44px;
+  }
+
+  .theme-toggle,
+  .course-menu-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .boot-link {
+    height: 44px;
+  }
+
+  .boot-toggle {
+    width: 44px;
+    height: 44px;
   }
 }

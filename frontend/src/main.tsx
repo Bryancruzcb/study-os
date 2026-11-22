@@ -10,10 +10,19 @@ import '@fontsource-variable/fraunces/opsz.css'
 import './index.css'
 import App from './App.tsx'
 import { takeInviteFromLink } from './auth'
+import { registerServiceWorker } from './offline/update'
+import { carrySkeletonOver } from './shell/skeleton'
 
 takeInviteFromLink()
+// the app shell from a cache, so a returning visit opens at once and offline; never in development,
+// where a cached shell would hide every edit
+if (import.meta.env.PROD) registerServiceWorker()
 
-createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')!
+// index.html's skeleton is on screen: the first page's own skeleton follows it without a gap
+if (root.firstElementChild) carrySkeletonOver()
+
+createRoot(root).render(
   <StrictMode>
     <App />
   </StrictMode>,

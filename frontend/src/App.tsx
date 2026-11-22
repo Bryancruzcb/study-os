@@ -1,5 +1,8 @@
+import { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { startSync } from './offline/sync'
 import AuthGate from './shell/AuthGate'
+import ConnectionBanner from './shell/ConnectionBanner'
 import CourseLayout from './shell/CourseLayout'
 import Frame from './shell/Frame'
 import BankConceptPage from './pages/BankConceptPage'
@@ -16,8 +19,12 @@ import { UploadQueueProvider } from './shell/UploadQueue'
 export default function App() {
   // a file dropped where nothing takes it must not replace the app; a course page and a home tile take drops
   useFileDropGuard()
+  // saved data and waiting writes follow the account and the connection for as long as the app is up
+  useEffect(() => startSync(), [])
   return (
     <BrowserRouter>
+      {/* above the gate, so the sign-in form and the first skeleton get the same line the pages do */}
+      <ConnectionBanner />
       <AuthGate>
         {/* one upload queue above every page, so a lecture dropped on home keeps going inside a course */}
         <UploadQueueProvider>

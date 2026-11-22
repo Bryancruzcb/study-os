@@ -1,0 +1,43 @@
+import type { Connection } from './connection'
+import { plural } from '../plural'
+
+/* What the banner says. Calculations only: the banner hands in what it read from the cells. */
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/* "today at 2:05 PM" for a time earlier today, "on Tue, Nov 17" for another day. Spelled out by
+   hand from the local clock, so it reads the same in every locale. */
+export function savedWhen(savedAt: number, now: number): string {
+  const saved = new Date(savedAt)
+  const today = new Date(now)
+  const sameDay = saved.getFullYear() === today.getFullYear()
+    && saved.getMonth() === today.getMonth() && saved.getDate() === today.getDate()
+  if (!sameDay) return `on ${WEEKDAYS[saved.getDay()]}, ${MONTHS[saved.getMonth()]} ${saved.getDate()}`
+  const hour = saved.getHours() % 12 || 12
+  const minute = String(saved.getMinutes()).padStart(2, '0')
+  return `today at ${hour}:${minute} ${saved.getHours() < 12 ? 'AM' : 'PM'}`
+}
+
+export interface BannerFacts {
+  connection: Connection
+  /* answers in writes that have not reached the server */
+  answers: number
+  /* the last try to send them stopped short */
+  stalled: boolean
+  /* when the oldest saved copy on screen was saved, or null with none */
+  staleSince: number | null
+  now: number
+}
+
+/* null when there is nothing to say: online, with every answer live and nothing stuck */
+export function bannerLine({ connection, answers, stalled, staleSince, now }: BannerFacts): string | null {
+  const waiting = answers > 0 ? `${plural(answers, 'answer')} waiting to sync.` : null
+  const saved = staleSince === null ? null : `Showing what was saved ${savedWhen(staleSince, now)}.`
+  const parts = connection === 'online'
+    // the server is answering: a saved copy is on screen only because an answer was an error
+    ? [saved && 'Study OS hit a problem on the server.', saved, stalled ? waiting : null]
+    : [connection === 'offline' ? "You're offline." : 'Waking the server. This can take a minute.', saved, waiting]
+  const said = parts.filter(part => part !== null)
+  return said.length === 0 ? null : said.join(' ')
+}

@@ -863,7 +863,46 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .ledger {
-    min-width: 34rem;
+  /* a concept's name gets the whole row; its score drops under it */
+  .focus-item {
+    grid-template-columns: 28px minmax(0, 1fr);
+  }
+
+  .focus-score {
+    grid-column: 2;
+  }
+
+  /* A lecture's concepts fit the screen, with nothing to scroll sideways: the table takes the
+     node's full width, and gives up the streak column and the count beside the percentage,
+     which the bank shows for each concept. */
+  .lecture-concepts {
+    grid-column: 1 / -1;
+  }
+
+  .ledger th,
+  .ledger td {
+    padding-inline: 10px;
+  }
+
+  .ledger th:nth-child(1) {
+    width: 52%;
+  }
+
+  .ledger th:nth-child(2) {
+    width: 20%;
+  }
+
+  .ledger th:nth-child(3),
+  .ledger td:nth-child(3),
+  .ledger-count {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .exam-lecture,
+  .lecture-concepts summary,
+  .path-how summary {
+    min-height: 44px;
   }
 }
