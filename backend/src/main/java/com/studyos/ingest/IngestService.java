@@ -356,7 +356,9 @@ public class IngestService {
             exam.lectures.removeIf(m -> m.id.equals(materialId));
             examRepo.save(exam);
         }
-        // FK order: attempts -> questions -> review states -> concepts -> material
+        // FK order: attempts -> questions -> review states -> concepts -> material. A mock answer
+        // to one of the questions goes with it by the database's cascade (V6); the mock it was in
+        // stays, with the score it was saved with
         attemptRepo.deleteByQuestionConceptMaterialId(materialId);
         questionRepo.deleteByConceptMaterialId(materialId);
         reviewStateRepo.deleteByConceptMaterialId(materialId);

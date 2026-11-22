@@ -10,6 +10,11 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface ReviewStateRepo extends JpaRepository<ReviewState, Long> {
     Optional<ReviewState> findByConceptId(Long conceptId);
+    // The study queue's due topics. Each comes with its concept, lecture and course in the same query:
+    // left to the derived finder, every due topic was a select of its own. Two topics due on one day
+    // keep concept order, so "next question" and "today's queue" read the same list every time.
+    @Query("select rs from ReviewState rs join fetch rs.concept c join fetch c.material join fetch c.course"
+        + " where c.course.id = ?1 and rs.dueDate <= ?2 order by rs.dueDate asc, c.id asc")
     List<ReviewState> findByConceptCourseIdAndDueDateLessThanEqualOrderByDueDateAsc(Long courseId, LocalDate date);
 
     // What the head figure, the tiles and the dashboard call "due today". The queue skips a

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.UUID;
 
 @Entity
 public class Attempt {
@@ -33,4 +34,8 @@ public class Attempt {
     public Double prevEase;
     public Integer prevStreak;
     public LocalDate prevDueDate;
+    // The id the browser gave this answer, so one sent twice is stored once: unique in the database,
+    // null on an answer sent without one. Left out of the JSON, which is as it was before the id existed.
+    @JsonIgnore
+    public UUID clientId;
 }

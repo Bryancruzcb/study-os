@@ -54,7 +54,8 @@ public class CourseService {
 
     /** Removes the course and everything that hangs off it, in foreign-key order: lectures with
      *  their concepts, questions, attempts and review states first, then exams and the saved
-     *  quiz, then the course row. */
+     *  quiz, then the course row. Mock exams have no step here: the database deletes a mock with
+     *  its exam and a mock answer with its mock or its question (V6). */
     @Transactional
     public void delete(Course course) {
         ingestService.dropLecturesOf(course.id);

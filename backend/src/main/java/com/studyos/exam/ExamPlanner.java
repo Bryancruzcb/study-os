@@ -313,7 +313,8 @@ public class ExamPlanner {
         return viewOf(exam.course.id, exam.id);
     }
 
-    /** Deleting an exam leaves its topics where the plan last put them; they are simply not paced any more. */
+    /** Deleting an exam leaves its topics where the plan last put them; they are simply not paced any more.
+        Its mock exams go with it, by the database's cascade (V6). */
     @Transactional
     public void delete(Long examId) {
         Exam exam = examRepo.findById(examId).orElseThrow();

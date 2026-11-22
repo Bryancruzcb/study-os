@@ -19,4 +19,13 @@ public interface ExamRepo extends JpaRepository<Exam, Long> {
     // every exam that still lists this lecture, so a delete can drop it from their covers
     @Query("select e from Exam e join e.lectures l where l.id = ?1")
     List<Exam> findByLectureId(Long lectureId);
+
+    // which lectures each of a course's exams lists, in one read; walking exam.lectures is a query an exam
+    @Query("select e.id as examId, l.id as lectureId from Exam e join e.lectures l where e.course.id = ?1")
+    List<ExamLecture> findLectureLinksByCourseId(Long courseId);
+
+    interface ExamLecture {
+        Long getExamId();
+        Long getLectureId();
+    }
 }

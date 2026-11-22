@@ -2,6 +2,9 @@ package com.studyos.repo;
 
 import com.studyos.domain.Question;
 import com.studyos.domain.QuestionStatus;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -28,4 +31,30 @@ public interface QuestionRepo extends JpaRepository<Question, Long> {
         + "where c.course.id = ?1 and q.status = ?2 order by m.id, c.id, q.id")
     List<Question> findForQuiz(Long courseId, QuestionStatus status);
     void deleteByConceptMaterialId(Long materialId);
+
+    // every question a course can still ask, oldest first, for the answer keys the browser marks from;
+    // the fetch is there because a question loads its concept and lecture either way
+    @Query("select q from Question q join fetch q.concept c join fetch c.material "
+        + "where c.course.id = ?1 and q.status = ?2 order by q.id")
+    List<Question> findForReviews(Long courseId, QuestionStatus status);
+
+    // the questions behind a list of ids, each with its concept and lecture, in one query
+    @Query("select q from Question q join fetch q.concept c join fetch c.material where q.id in ?1")
+    List<Question> findWithLectureByIdIn(Collection<Long> ids);
+
+    // What the study queue chooses from: every question in the given status under a concept due by
+    // `today`, with when it was last answered (null when never). One row a question and three
+    // columns, so the whole day's queue is picked from a single read.
+    @Query("select q.id as questionId, q.concept.id as conceptId, max(a.createdAt) as lastAttemptAt"
+        + " from Question q left join Attempt a on a.question = q"
+        + " where q.concept.course.id = ?1 and q.status = ?3"
+        + " and exists (select rs from ReviewState rs where rs.concept = q.concept and rs.dueDate <= ?2)"
+        + " group by q.id, q.concept.id")
+    List<DueCandidate> findDueCandidates(Long courseId, LocalDate today, QuestionStatus status);
+
+    interface DueCandidate {
+        Long getQuestionId();
+        Long getConceptId();
+        Instant getLastAttemptAt();
+    }
 }

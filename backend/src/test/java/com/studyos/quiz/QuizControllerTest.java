@@ -211,4 +211,56 @@ class QuizControllerTest {
         mvc.perform(delete("/api/courses/2/quiz/progress")).andExpect(status().isNoContent());
         verify(progressRepo).delete(eq(row));
     }
+
+    // ---- every review of a course at once -----------------------------------------------------------
+
+    @Test
+    void theReviewsOfACourseCarryEveryKeyInTheOrderTheQueryGivesThem() throws Exception {
+        Question shortAnswer = question(10L, QuestionType.SHORT_ANSWER);
+        shortAnswer.modelAnswer = "SYN, SYN-ACK, ACK";
+        shortAnswer.rubric = "- names all three segments";
+        when(questionRepo.findForReviews(2L, QuestionStatus.ACTIVE)).thenReturn(List.of(explainedMc(), shortAnswer));
+
+        mvc.perform(get("/api/courses/2/reviews"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].length()").value(7))
+            .andExpect(jsonPath("$[0].id").value(9))
+            .andExpect(jsonPath("$[0].correctIndex").value(2))
+            .andExpect(jsonPath("$[0].modelAnswer").value(nullValue()))
+            .andExpect(jsonPath("$[0].rubric").value(nullValue()))
+            .andExpect(jsonPath("$[0].explanation").value("Slide 3 shows SYN, SYN-ACK and ACK before any data moves."))
+            .andExpect(jsonPath("$[0].optionExplanations.length()").value(4))
+            .andExpect(jsonPath("$[0].optionExplanations[2]").value("SYN, SYN-ACK and ACK are the three on slide 3."))
+            .andExpect(jsonPath("$[0].diagram").value("sequenceDiagram\n  Client->>Server: SYN"))
+            .andExpect(jsonPath("$[1].length()").value(7))
+            .andExpect(jsonPath("$[1].id").value(10))
+            .andExpect(jsonPath("$[1].correctIndex").value(nullValue()))
+            .andExpect(jsonPath("$[1].modelAnswer").value("SYN, SYN-ACK, ACK"))
+            .andExpect(jsonPath("$[1].rubric").value("- names all three segments"))
+            .andExpect(jsonPath("$[1].explanation").value(nullValue()))
+            .andExpect(jsonPath("$[1].optionExplanations.length()").value(0))
+            .andExpect(jsonPath("$[1].diagram").value(nullValue()));
+
+        // one read for the whole course, and only of questions that can still be asked
+        verify(questionRepo, times(1)).findForReviews(2L, QuestionStatus.ACTIVE);
+        verifyNoMoreInteractions(questionRepo);
+    }
+
+    @Test
+    void aCourseWithNothingToAskHasNoReviews() throws Exception {
+        when(questionRepo.findForReviews(2L, QuestionStatus.ACTIVE)).thenReturn(List.of());
+
+        mvc.perform(get("/api/courses/2/reviews"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void anotherAccountsReviewsCannotBeRead() throws Exception {
+        when(owned.course(SignedInMvc.ME.id(), 2L)).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
+
+        mvc.perform(get("/api/courses/2/reviews")).andExpect(status().isNotFound());
+        verifyNoInteractions(questionRepo);
+    }
 }
