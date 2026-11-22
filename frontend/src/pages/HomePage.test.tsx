@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { SERVER_PROBLEM } from '../errors'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { vi } from 'vitest'
 import { api, type Course } from '../api'
+import { announceFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 import { dueSplit } from '../shell/courses'
 import { commonTerm } from './commonTerm'
 import { UploadQueueProvider } from '../shell/UploadQueue'
@@ -338,4 +340,34 @@ test('photos dropped on a tile ask on home, naming the course, and one lecture g
   await userEvent.click(screen.getByRole('button', { name: 'One lecture' }))
   await waitFor(() => expect(api.uploadPhotos).toHaveBeenCalledWith(2, 'Board', [a, b]))
   expect(api.upload).not.toHaveBeenCalled()
+})
+
+test('a fresher overview that lands after a saved copy was shown repaints the tiles without a reload', async () => {
+  renderHome()
+  expect(await screen.findByRole('heading', { name: '27 due today.' })).toBeInTheDocument()
+  const loads = vi.mocked(api.overview).mock.calls.length
+
+  act(() => announceFresh(readKeys.overview(), [{ ...overview[0], dueToday: 3 }, { ...overview[1], dueToday: 16 }]))
+
+  expect(screen.getByRole('heading', { name: '19 due today.' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Study 3' })).toBeInTheDocument()
+  expect(vi.mocked(api.overview).mock.calls.length).toBe(loads)
+})
+
+test('while the courses load, the hero holds boxes where its lines will land, and they go when the lines do', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    let land: (courses: typeof overview) => void = () => {}
+    vi.mocked(api.overview).mockReturnValue(new Promise(resolve => { land = resolve }))
+    const { container } = renderHome()
+    expect(container.querySelector('.hero-sk')).toBeNull()
+    act(() => { vi.advanceTimersByTime(200) })
+    expect(container.querySelector('.hero .hero-sk')).not.toBeNull()
+
+    await act(async () => land(overview))
+    expect(container.querySelector('.hero-sk')).toBeNull()
+    expect(screen.getByRole('heading', { name: '27 due today.' })).toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })

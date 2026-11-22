@@ -34,8 +34,17 @@ afterEach(() => window.history.pushState({}, '', '/'))
 
 test('renders the wordmark', async () => {
   render(<App />)
-  expect(await screen.findByText('Study OS')).toBeInTheDocument()
+  // the first skeleton carries a wordmark too, so wait for the page before reading the bar's
   await screen.findByRole('heading', { name: 'Courses' })
+  expect(screen.getByText('Study OS')).toBeInTheDocument()
+})
+
+test('the connection banner sits above the pages, silent while the server answers', async () => {
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Courses' })
+  const banner = screen.getAllByRole('status').find(region => region.classList.contains('banner'))
+  expect(banner).toBeEmptyDOMElement()
+  expect(screen.getByRole('main')).not.toContainElement(banner!)
 })
 
 test('the nav carries no eval counts', async () => {

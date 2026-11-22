@@ -5,6 +5,41 @@
 export const OFFLINE = "Can't reach Study OS. Check your connection and try again."
 export const SERVER_PROBLEM = 'Study OS hit a problem on the server. Try again in a moment.'
 export const SOMETHING_WENT_WRONG = 'Something went wrong. Try again.'
+/* a request the host held open, or its 503, while the free service starts again */
+export const WAKING = 'The server is still waking up. Try again in a minute.'
+/* a change that cannot wait in the outbox, asked for while the app is not online */
+export const NEEDS_CONNECTION = "That needs a connection. Try again when you're back online."
+export const NEEDS_SERVER = 'That needs the server, which is still waking up. Try again in a minute.'
+
+/* Why a call failed, for code that has to choose what happens next. offline: no answer came back
+   at all. waking: the host held the request past its timeout or said 503. server: a 5xx, or an
+   answer that was not the JSON it should be. refused: the server turned it down (a 4xx). signed-out:
+   a 401. The first three leave saved data standing; a refusal is final. */
+export type FailureKind = 'offline' | 'waking' | 'server' | 'refused' | 'signed-out'
+
+/* The Error every failed call throws. Its message is the sentence for the page, as before. */
+export class ApiFailure extends Error {
+  readonly kind: FailureKind
+  readonly status: number | null
+
+  constructor(kind: FailureKind, message: string, status: number | null = null) {
+    super(message)
+    this.name = 'ApiFailure'
+    this.kind = kind
+    this.status = status
+  }
+}
+
+/* null for anything that is not a failed call: a bug, or a page's own Error */
+export function failureKind(e: unknown): FailureKind | null {
+  return e instanceof ApiFailure ? e.kind : null
+}
+
+export function kindOfStatus(status: number): FailureKind {
+  if (status === 401) return 'signed-out'
+  if (status === 503) return 'waking'
+  return status >= 500 ? 'server' : 'refused'
+}
 
 const BY_STATUS: Readonly<Record<number, string>> = {
   400: "That request wasn't valid.",

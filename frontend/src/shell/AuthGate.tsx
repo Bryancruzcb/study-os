@@ -1,27 +1,64 @@
-import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { api } from '../api'
 import { messageOf } from '../errors'
 import { clearInvite, getInvite, getUser, onAuthChange, setUser } from '../auth'
+import { useConnection } from '../offline/connection'
+import { AUTH_RETRY_MS } from '../offline/timing'
+import BootSkeleton from './BootSkeleton'
 import ThemeToggle from './ThemeToggle'
 
-/* The pages render only for a signed-in account. The first thing the page does is ask the server
-   whose session this is; until it answers nothing shows, and when the answer is nobody, or a later
-   call finds the session gone, the pages come down and the sign-in form stands in. */
+/* The pages render only for a signed-in account, and three things can be on screen:
+
+   - the pages, as soon as an account is known. A remembered one is known before the server has
+     said anything, so a returning visit opens at once on saved data, and stays open through a
+     network failure, a timeout or a server error;
+   - the sign-in form, once nobody is signed in for certain: the server answered 401, a later
+     call found the session gone, or the account signed out;
+   - a skeleton until one of those is true.
+
+   The first thing the page does is ask the server whose session this is, and a check that gets
+   no answer is asked again every AUTH_RETRY_MS. Only its 401 means signed out. */
 export default function AuthGate({ children }: { children: ReactNode }) {
   const user = useSyncExternalStore(onAuthChange, getUser)
-  const [checked, setChecked] = useState(false)
+  const connection = useConnection()
+  // nobody is signed in, for certain
+  const [nobody, setNobody] = useState(false)
+  // the last check got no usable answer
+  const [failing, setFailing] = useState(false)
 
   useEffect(() => {
-    api.auth.me()
-      .then(setUser)
-      // a failed check counts as signed out: the form is the one place a person can act from
-      .catch(() => setUser(null))
-      .finally(() => setChecked(true))
+    let current = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const check = () => {
+      api.auth.me().then(
+        name => {
+          if (!current) return
+          setFailing(false)
+          setUser(name)
+          if (name === null) setNobody(true)
+        },
+        () => {
+          if (!current) return
+          setFailing(true)
+          timer = setTimeout(check, AUTH_RETRY_MS)
+        },
+      )
+    }
+    check()
+    // an account that leaves (Sign out, or a 401 on any call) is as certain as the server's own answer
+    const stop = onAuthChange(() => { if (getUser() === null) setNobody(true) })
+    return () => {
+      current = false
+      clearTimeout(timer)
+      stop()
+    }
   }, [])
 
-  if (!checked) return null
-  if (user === null) return <AuthForm />
-  return <>{children}</>
+  // a different account is a different visit: every page starts over
+  if (user !== null) return <Fragment key={user}>{children}</Fragment>
+  if (nobody) return <AuthForm />
+  // offline and waking are the banner's to explain; a server that answers with an error is not
+  return <BootSkeleton note={failing && connection === 'online' ? 'Study OS hit a problem on the server. Trying again.' : null} />
 }
 
 type Mode = 'signin' | 'signup' | 'forgot' | 'reset'

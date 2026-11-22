@@ -3,19 +3,55 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <!-- the browser's own bar takes the page's colour in each theme (--page in src/styles/tokens.css) -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f3ec" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171613" />
     <title>Study OS</title>
     <!-- a theme picked with the nav's toggle goes on before the first paint (src/theme.ts keeps it) -->
     <script>
       try {
         var kept = localStorage.getItem('studyos.theme')
-        if (kept === 'light' || kept === 'dark') document.documentElement.dataset.theme = kept
+        if (kept === 'light' || kept === 'dark') {
+          document.documentElement.dataset.theme = kept
+          var paper = kept === 'dark' ? '#171613' : '#f6f3ec'
+          document.querySelectorAll('meta[name="theme-color"]').forEach(function (meta) { meta.content = paper })
+        }
       } catch (e) {}
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- The skeleton inside #root is on screen as soon as the stylesheet is, before any script has
+         run, and React replaces it with the same boxes. Keep it identical to what
+         src/shell/BootSkeleton.tsx renders: BootSkeleton.test.tsx compares the two. -->
+    <div id="root"><div class="boot" aria-busy="true">
+      <div class="wrap">
+        <div class="nav">
+          <span class="wordmark">Study OS</span>
+          <span class="skeleton boot-link" aria-hidden="true"></span>
+          <span class="skeleton boot-toggle" aria-hidden="true"></span>
+        </div>
+        <span class="visually-hidden">Loading Study OS…</span>
+        <div class="hero">
+          <span class="hero-sk" aria-hidden="true">
+            <span class="skeleton hero-sk-eyebrow"></span>
+            <span class="skeleton hero-sk-title"></span>
+            <span class="skeleton hero-sk-lede"></span>
+          </span>
+        </div>
+      </div>
+      <div class="wrap home" aria-hidden="true">
+        <span class="skeleton sk-line sk-w-short sk-line--tall"></span>
+        <div class="sk-grid">
+          <span class="skeleton sk-block sk-h-lg"></span>
+          <span class="skeleton sk-block sk-h-lg"></span>
+          <span class="skeleton sk-block sk-h-lg"></span>
+        </div>
+      </div>
+    </div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

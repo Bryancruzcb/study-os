@@ -34,10 +34,18 @@ function readChoice(): ThemeChoice {
 let choice: ThemeChoice = readChoice()
 const listeners = new Set<() => void>()
 
+/* The page colour of each theme, for the browser's own bar: --page in styles/tokens.css, and the
+   two theme-color tags in index.html (shell/BootSkeleton.test.tsx holds the three together). */
+export const PAPER: Readonly<Record<Theme, string>> = { light: '#f6f3ec', dark: '#171613' }
+
 function paint(next: ThemeChoice) {
   const root = document.documentElement
   if (next) root.dataset.theme = next
   else delete root.dataset.theme
+  // a picked theme colours the bar whatever the system says; with no pick each tag goes back to its own
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta => {
+    meta.content = PAPER[next ?? (meta.getAttribute('media')?.includes('dark') ? 'dark' : 'light')]
+  })
 }
 
 export function getThemeChoice(): ThemeChoice {

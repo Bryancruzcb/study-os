@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import { api } from '../api'
 import { getUser, setUser } from '../auth'
+import { getStore, memoryStore, setStore } from '../offline/store'
 import Nav from './Nav'
 
 vi.mock('../api', () => ({
@@ -48,4 +49,17 @@ test('signed out, the bar names nobody', () => {
 test('the bar carries no evaluation figures', () => {
   at('/')
   expect(screen.queryByText(/labeled|graded|agreement/)).not.toBeInTheDocument()
+})
+
+test('signing out takes what was saved for the account off this browser, and leaves another account\'s alone', async () => {
+  setStore(memoryStore())
+  await getStore().set('u:bryan:read:/api/courses/overview', { value: [], savedAt: 1 })
+  await getStore().set('u:bryan:outbox', [])
+  await getStore().set('u:ana:read:/api/courses/overview', { value: [], savedAt: 1 })
+  setUser('bryan')
+  at('/')
+
+  await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+  await waitFor(async () => expect(await getStore().keys()).toEqual(['u:ana:read:/api/courses/overview']))
 })

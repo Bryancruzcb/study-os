@@ -1,17 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
+import { useSkeletonDue } from './skeleton'
 
 /* A load faster than this is over before a skeleton would register, so it only flashes */
 export const SKELETON_DELAY_MS = 150
-
-/* false for the first `ms` after mounting, then true */
-function useElapsed(ms: number): boolean {
-  const [elapsed, setElapsed] = useState(false)
-  useEffect(() => {
-    const timer = setTimeout(() => setElapsed(true), ms)
-    return () => clearTimeout(timer)
-  }, [ms])
-  return elapsed
-}
 
 /* A region whose data is still on its way. Screen readers and tests always get "Loading
    <what>…"; the skeleton, shaped like the loaded layout and passed as children, appears only
@@ -23,7 +14,7 @@ export default function Loading({ what, as: Tag = 'div', className, children }: 
   className?: string
   children?: ReactNode
 }) {
-  const late = useElapsed(SKELETON_DELAY_MS)
+  const late = useSkeletonDue(SKELETON_DELAY_MS)
   return (
     <Tag className={className} aria-busy="true">
       <span className="visually-hidden">{`Loading ${what}…`}</span>

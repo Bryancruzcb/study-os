@@ -9,9 +9,11 @@ import { ingestStatus } from '../uploads'
 import { commonTerm } from './commonTerm'
 import CourseActions from '../shell/CourseActions'
 import { carriesFiles, useFileDragging } from '../shell/fileDrop'
-import Loading, { SkBlock, SkLine } from '../shell/Loading'
+import { HeroSkeleton } from '../shell/BootSkeleton'
+import Loading, { SKELETON_DELAY_MS, SkBlock, SkLine } from '../shell/Loading'
 import Nav from '../shell/Nav'
 import PhotoChoice from '../shell/PhotoChoice'
+import { useSkeletonDue } from '../shell/skeleton'
 import { usePhotoQuestions, useUploads } from '../shell/uploadState'
 import { dueSplit, useCourses } from '../shell/courses'
 
@@ -34,6 +36,8 @@ export default function HomePage() {
   // page around them says where to drop
   const dragging = useFileDragging()
   const [over, setOver] = useState<number | null>(null)
+  // the hero's skeleton keeps the same clock as the grid's below it
+  const skeletonDue = useSkeletonDue(SKELETON_DELAY_MS)
 
   // a lecture that lands moves its course's counts on the tile
   const { landed } = uploads
@@ -130,6 +134,7 @@ export default function HomePage() {
       <div className="wrap">
         <Nav />
         <header className="hero">
+          {!courses && !error && skeletonDue && <HeroSkeleton />}
           {courses && courses.length > 0 && (
             <>
               <p className="eyebrow">{shared} · {plural(courses.length, 'course')}</p>

@@ -254,3 +254,44 @@
     font-size: 40px;
   }
 }
+
+/* the hero while its numbers load: each box takes the room of the line that lands on it (the
+   eyebrow, the headline, the lede), so nothing under it moves when they do. index.html draws
+   the same three before any script runs */
+.hero-sk {
+  display: block;
+}
+
+.hero-sk-eyebrow {
+  width: 180px;
+  max-width: 60%;
+  height: 15px;
+  margin: 3px 0;
+}
+
+.hero-sk-title {
+  width: 340px;
+  max-width: 80%;
+  height: 47px;
+  margin: 12px 0 4px;
+}
+
+.hero-sk-lede {
+  width: 300px;
+  max-width: 70%;
+  height: 19px;
+  margin: 18px 0 4px;
+}
+
+@media (max-width: 600px) {
+  .hero-sk-title {
+    height: 34px;
+  }
+}
+
+/* the grid while it loads: tiles the size and spacing of the ones that land */
+.home .sk-grid {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 20px;
+  margin-top: 18px;
+}

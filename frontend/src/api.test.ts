@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, vi } from 'vitest'
 import { api } from './api'
-import { OFFLINE, SERVER_PROBLEM } from './errors'
+import { setUser } from './auth'
+import { ApiFailure, NEEDS_CONNECTION, NEEDS_SERVER, OFFLINE, SERVER_PROBLEM, WAKING, failureKind } from './errors'
+import { getConnection, reportOutcome } from './offline/connection'
+import { onFresh } from './offline/fresh'
+import { readKeys } from './offline/keys'
+import { outbox } from './offline/outbox'
+import { clearOtherAccounts, clearSaved, getStaleSince, resetStale, savedCopy } from './offline/saved'
+import { getStore, memoryStore, setStore } from './offline/store'
+import { READ_TIMEOUT_MS, STALE_GRACE_MS } from './offline/timing'
 
 function answer(body: string, status: number, type = 'application/json') {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
@@ -9,8 +17,14 @@ function answer(body: string, status: number, type = 'application/json') {
 
 let debug: ReturnType<typeof vi.spyOn>
 
+// the connection, the signed-in account and the store are module state, so every test starts
+// online, signed out and with nothing saved
 beforeEach(() => {
   debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+  reportOutcome('answered')
+  setUser(null)
+  setStore(memoryStore())
+  resetStale()
 })
 
 afterEach(() => {
@@ -75,4 +89,270 @@ test('a refused photo set carries the server\'s sentence, and a 413 says to spli
 
   answer('', 413, 'text/plain')
   await expect(api.uploadPhotos(1, 'Board', [photo, photo])).rejects.toThrow(/two smaller sets/)
+})
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+describe('how a call can fail, for code that has to choose what happens next', () => {
+  test('no answer at all is offline', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    const failed = await api.overview().catch((e: unknown) => e)
+    expect(failed).toBeInstanceOf(ApiFailure)
+    expect(failureKind(failed)).toBe('offline')
+    expect(getConnection()).toBe('offline')
+  })
+
+  test('the host\'s 503 while the service starts is waking', async () => {
+    answer('<html>Application loading</html>', 503, 'text/html')
+    const failed = await api.overview().catch((e: unknown) => e)
+    expect(failureKind(failed)).toBe('waking')
+    expect((failed as Error).message).toBe(WAKING)
+    expect(getConnection()).toBe('waking')
+  })
+
+  test.each([
+    [500, 'server'], [502, 'server'], [400, 'refused'], [404, 'refused'], [401, 'signed-out'],
+  ] as const)('a %i is %s', async (code, kind) => {
+    answer('', code, 'text/plain')
+    expect(failureKind(await api.dashboard(1).catch((e: unknown) => e))).toBe(kind)
+    // the server itself answered, so the connection is fine
+    expect(getConnection()).toBe('online')
+  })
+
+  test('anything that is not a failed call has no kind', () => {
+    expect(failureKind(new Error('a bug'))).toBeNull()
+    expect(failureKind('text')).toBeNull()
+  })
+})
+
+describe('timeouts', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  /* a request the host holds open: it ends only when its signal aborts */
+  const held = () => vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+  }))
+
+  test('a read held open past its timeout is given up as waking', async () => {
+    vi.stubGlobal('fetch', held())
+    const failed = api.dashboard(1).catch((e: unknown) => e)
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1)
+    expect(getConnection()).toBe('online')
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(failureKind(await failed)).toBe('waking')
+    expect(getConnection()).toBe('waking')
+  })
+
+  test('an upload and question generation are never timed out', async () => {
+    const fetchMock = held()
+    vi.stubGlobal('fetch', fetchMock)
+    const upload = vi.fn()
+    const generate = vi.fn()
+    api.upload(1, new File(['%PDF-'], 'deck.pdf')).catch(upload)
+    api.generateMore(1, { conceptIds: [1], count: 5, types: 'MC' }).catch(generate)
+    api.uploadPhotos(1, 'Board', [new File(['x'], 'IMG_1.jpg', { type: 'image/jpeg' })]).catch(upload)
+
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(upload).not.toHaveBeenCalled()
+    expect(generate).not.toHaveBeenCalled()
+  })
+
+  test('a study answer waits for the grader far longer than an ordinary write', async () => {
+    vi.stubGlobal('fetch', held())
+    const graded = vi.fn()
+    const retired = vi.fn()
+    api.answer({ questionId: 1, answerText: 'because' }).catch(graded)
+    api.retire(9).catch(retired)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(retired).toHaveBeenCalled()
+    expect(graded).not.toHaveBeenCalled()
+  })
+})
+
+describe('a write that cannot be replayed', () => {
+  test('is turned down at once while offline, without being sent', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    reportOutcome('unreachable')
+
+    await expect(api.createCourse('CS 149', 'Fall 2026')).rejects.toThrow(NEEDS_CONNECTION)
+    await expect(api.deleteExam(3)).rejects.toThrow(NEEDS_CONNECTION)
+    await expect(api.upload(1, new File(['%PDF-'], 'deck.pdf'))).rejects.toThrow(NEEDS_CONNECTION)
+    await expect(api.uploadPhotos(1, 'Board', [new File(['x'], 'a.jpg')])).rejects.toThrow(NEEDS_CONNECTION)
+    await expect(api.override(4)).rejects.toThrow(NEEDS_CONNECTION)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test('is turned down while the server wakes, with the sentence that says so', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    reportOutcome('timeout')
+
+    const failed = await api.retire(9).catch((e: unknown) => e)
+    expect((failed as Error).message).toBe(NEEDS_SERVER)
+    expect(failureKind(failed)).toBe('waking')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test('a read is still tried, since asking twice harms nothing', async () => {
+    reportOutcome('unreachable')
+    answer(JSON.stringify({ dueToday: 3, concepts: [] }), 200)
+    await expect(api.dashboard(1)).resolves.toMatchObject({ dueToday: 3 })
+    expect(getConnection()).toBe('online')
+  })
+})
+
+describe('saved reads', () => {
+  beforeEach(() => setUser('bryan'))
+  afterEach(() => vi.useRealTimers())
+
+  test.each([
+    ['the overview', () => api.overview(), readKeys.overview()],
+    ['a dashboard', () => api.dashboard(1), readKeys.dashboard(1)],
+    ['the lectures', () => api.lectures(1), readKeys.lectures(1)],
+    ['the exams', () => api.exams(1), readKeys.exams(1)],
+    ['the quiz', () => api.quiz(1), readKeys.quiz(1)],
+    ['quiz progress', () => api.quizProgress(1), readKeys.quizProgress(1)],
+    ['the bank', () => api.bank(1), readKeys.bank(1)],
+  ])('%s is saved under its address, and comes back from there when the network is gone', async (_what, call, key) => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json({ from: 'the server' })))
+    await expect(call()).resolves.toEqual({ from: 'the server' })
+    expect((await savedCopy(key))?.value).toEqual({ from: 'the server' })
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    await expect(call()).resolves.toEqual({ from: 'the server' })
+    expect(getStaleSince()).not.toBeNull()
+  })
+
+  test('no saved quiz run is remembered as none, so the quiz opens offline', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(null, { status: 204 })))
+    await expect(api.quizProgress(1)).resolves.toBeNull()
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    await expect(api.quizProgress(1)).resolves.toBeNull()
+  })
+
+  test('with a copy and a slow network, the copy comes back and the page is told when the answer lands', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json([{ id: 1, name: 'old' }])))
+    await api.overview()
+
+    vi.useFakeTimers()
+    let land: (res: Response) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { land = resolve })))
+    const heard = vi.fn()
+    const stop = onFresh(readKeys.overview(), heard)
+    const reading = api.overview()
+    await vi.advanceTimersByTimeAsync(STALE_GRACE_MS)
+    await expect(reading).resolves.toEqual([{ id: 1, name: 'old' }])
+
+    land(json([{ id: 1, name: 'new' }]))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(heard).toHaveBeenCalledExactlyOnceWith([{ id: 1, name: 'new' }])
+    stop()
+  })
+
+  test('saved data is kept under the username, cleared on sign-out, and cleared when another account signs in', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json(['bryan\'s course'])))
+    await api.overview()
+    setUser('ana')
+    await api.overview()
+    const keys = await getStore().keys()
+    expect(keys.filter(key => key.startsWith('u:bryan:'))).toHaveLength(1)
+    expect(keys.filter(key => key.startsWith('u:ana:'))).toHaveLength(1)
+
+    await clearSaved('ana')
+    expect((await getStore().keys()).every(key => key.startsWith('u:bryan:'))).toBe(true)
+
+    await clearOtherAccounts('ana')
+    expect(await getStore().keys()).toEqual([])
+  })
+
+  test('nobody signed in: nothing is saved', async () => {
+    setUser(null)
+    answer(JSON.stringify([]), 200)
+    await api.overview()
+    expect(await getStore().keys()).toEqual([])
+  })
+})
+
+describe('quiz progress', () => {
+  const run = { order: [5, 6], answers: { 5: { picked: 1, text: '', correct: true } }, finished: false }
+
+  beforeEach(() => {
+    setUser('bryan')
+    document.cookie = 'XSRF-TOKEN=token-one; path=/'
+  })
+
+  test('a save resolves once it is kept in this browser, and reaches the server as a PUT of the whole run', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json(run))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api.saveQuizProgress(1, run)).resolves.toEqual(run)
+    await outbox.drain()
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/courses/1/quiz/progress')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(init.body as string)).toEqual(run)
+    expect(new Headers(init.headers).get('X-XSRF-TOKEN')).toBe('token-one')
+    expect(outbox.getState().writes).toBe(0)
+  })
+
+  test('offline, a save still succeeds, waits in the outbox, and is what the next read returns', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    reportOutcome('unreachable')
+
+    await expect(api.saveQuizProgress(1, run)).resolves.toEqual(run)
+    await outbox.drain()
+    expect(outbox.getState()).toMatchObject({ writes: 1, answers: 1, stalled: true })
+    await expect(api.quizProgress(1)).resolves.toEqual(run)
+
+    const later = { ...run, answers: { ...run.answers, 6: { picked: 0, text: '', correct: false } } }
+    await api.saveQuizProgress(1, later)
+    await outbox.drain()
+    // the newest run replaced the older one in the queue
+    expect(outbox.getState()).toMatchObject({ writes: 1, answers: 2 })
+    await expect(api.quizProgress(1)).resolves.toEqual(later)
+  })
+
+  test('ending a run offline is remembered too, and goes out as the DELETE after the run it follows', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    await api.saveQuizProgress(1, run)
+    await api.clearQuizProgress(1)
+    await outbox.drain()
+    await expect(api.quizProgress(1)).resolves.toBeNull()
+
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await outbox.drain()
+    expect(fetchMock.mock.calls.map(([, init]) => (init as RequestInit).method)).toEqual(['DELETE'])
+    expect(outbox.getState().writes).toBe(0)
+  })
+
+  test('a run the server refuses is dropped, reported, and no longer the saved copy', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json({ error: 'That course was deleted.' }, 404)))
+    await api.saveQuizProgress(1, run)
+    await outbox.drain()
+
+    expect(outbox.getState().dropped).toEqual(['Study OS could not sync your quiz progress. That course was deleted.'])
+    await vi.waitFor(async () => expect(await savedCopy(readKeys.quizProgress(1))).toBeUndefined())
+    outbox.dismissDropped()
+  })
+})
+
+test('signing out is sent even while the app thinks it is offline, so the session ends on the server', async () => {
+  reportOutcome('unreachable')
+  const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  await api.auth.logout()
+
+  expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/logout')
 })

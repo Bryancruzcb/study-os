@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { getUser, onAuthChange, setUser } from '../auth'
+import { forgetAccount } from '../offline/sync'
 import ThemeToggle from './ThemeToggle'
 
 /* The top bar: the wordmark, the one place, then who is signed in and the theme. Courses
@@ -11,8 +12,12 @@ export default function Nav() {
   const user = useSyncExternalStore(onAuthChange, getUser)
 
   function signOut() {
-    // whatever the server answers, this page stops acting signed in
-    api.auth.logout().catch(() => undefined).finally(() => setUser(null))
+    // whatever the server answers, this page stops acting signed in, and what it saved for the
+    // account leaves this browser with it
+    api.auth.logout().catch(() => undefined).finally(() => {
+      setUser(null)
+      if (user) void forgetAccount(user)
+    })
   }
 
   return (

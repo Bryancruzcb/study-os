@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
 import { api, type ConceptStats, type Dashboard } from '../api'
 import { messageOf } from '../errors'
+import { useFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 import { dayLabel } from '../dates'
 import Icon from '../icons'
 import { conceptLectureNames, lectureIcon, lectureLabel, lectureName, lectureOf, lectureTint } from '../lectures'
@@ -30,6 +32,8 @@ export default function DashboardPage() {
   useEffect(() => {
     api.dashboard(course.id).then(setDash).catch(e => setError(messageOf(e)))
   }, [course.id, planned, ingest.finished])
+  // the numbers came from a saved copy; when the server's own answer lands, they repaint
+  useFresh(readKeys.dashboard(course.id), setDash)
 
   const concepts = dash?.concepts ?? []
   const graded = concepts.reduce((n, c) => n + c.attempts, 0)
