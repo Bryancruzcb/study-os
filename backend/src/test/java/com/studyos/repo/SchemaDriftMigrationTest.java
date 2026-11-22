@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * V4 and V5 against the shapes the schema has in the wild. A host whose tables Hibernate's
+ * V4, V5 and V6 against the shapes the schema has in the wild. A host whose tables Hibernate's
  * ddl-auto made was baselined at v1 and never ran V1__baseline.sql, so it kept whatever
  * Hibernate built. Each test stands up such a host in a scratch schema, starting from V1's
  * tables with no history and adding the drift it covers, then runs the real migrations.
@@ -161,6 +161,109 @@ class SchemaDriftMigrationTest {
         assertThat(jdbc.queryForObject(scratch("SELECT string_agg(confdeltype::text, '') FROM pg_constraint "
                 + "WHERE contype = 'f' AND conrelid IN ('%s.exam_lecture'::regclass, '%1$s.material_pdf'::regclass)"),
                 String.class)).isEqualTo("ccc");
+    }
+
+    // --- V6: mock exams and the id a browser gives an answer -------------------------------
+
+    @Test
+    void aHostHibernateBuiltGetsTheMockTablesWithTheirCascadesAndAUniqueClientId() {
+        hibernateSchemaWithoutHistory();
+
+        flyway(null).migrate();
+
+        assertThat(jdbc.queryForObject(scratch("SELECT success FROM %s.flyway_schema_history WHERE version = '6'"),
+                Boolean.class)).isTrue();
+        assertThat(columnType("mock_exam", "id")).isEqualTo("uuid NO");
+        assertThat(columnType("mock_answer", "answer_text")).isEqualTo("character varying YES");
+        assertThat(columnType("attempt", "client_id")).as("null on every answer made before").isEqualTo("uuid YES");
+        assertThat(jdbc.queryForObject(scratch("SELECT string_agg(confdeltype::text, '') FROM pg_constraint "
+                + "WHERE contype = 'f' AND conrelid IN ('%s.mock_exam'::regclass, '%1$s.mock_answer'::regclass)"),
+                String.class)).as("exactly three keys, all cascading").isEqualTo("ccc");
+
+        long course = course();
+        long lecture = lecture(course, "hash-mocks");
+        long question = question(course, lecture);
+        long another = question(course, lecture);
+        long midterm = examLinkedTo(course, lecture);
+        long finalExam = examLinkedTo(course, lecture);
+        String gone = mock(midterm);
+        mockAnswer(gone, question, 0);
+        String kept = mock(finalExam);
+        mockAnswer(kept, question, 0);
+        mockAnswer(kept, another, 1);
+
+        jdbc.update(scratch("DELETE FROM %s.exam WHERE id = ?"), midterm);
+        assertThat(rows("mock_exam")).as("an exam takes its mocks with it").isEqualTo(1);
+        assertThat(rows("mock_answer")).as("and a mock takes its answers").isEqualTo(2);
+        jdbc.update(scratch("DELETE FROM %s.question WHERE id = ?"), question);
+        assertThat(rows("mock_answer")).as("a question takes its mock answers with it").isEqualTo(1);
+        assertThat(rows("mock_exam")).as("the mock it was asked in stays").isEqualTo(1);
+
+        String clientId = "7b0c2a1e-5d0f-4f7e-9a51-2f6f3d1c8e11";
+        attempt(another, null);
+        attempt(another, null);
+        attempt(another, clientId);
+        assertThatThrownBy(() -> attempt(another, clientId)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> mockAnswer(kept, another, 2))
+                .as("a mock asks a question once").isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(rows("attempt")).isEqualTo(3);
+    }
+
+    // a host can hold V6's result with no record of it, as hosts held V1's: the script has to run again cleanly
+    @Test
+    void v6RunsAgainOnAHostThatAlreadyHasItsResultAndKeepsTheRows() {
+        flyway(null).migrate();
+        long course = course();
+        long lecture = lecture(course, "hash-rerun");
+        long question = question(course, lecture);
+        String mock = mock(examLinkedTo(course, lecture));
+        mockAnswer(mock, question, 0);
+        attempt(question, "7b0c2a1e-5d0f-4f7e-9a51-2f6f3d1c8e11");
+        exec("DELETE FROM %s.flyway_schema_history WHERE version = '6'");
+
+        flyway(null).migrate();
+
+        assertThat(jdbc.queryForObject(scratch("SELECT success FROM %s.flyway_schema_history WHERE version = '6'"),
+                Boolean.class)).isTrue();
+        assertThat(rows("mock_exam")).isEqualTo(1);
+        assertThat(rows("mock_answer")).isEqualTo(1);
+        assertThat(jdbc.queryForObject(scratch("SELECT client_id::text FROM %s.attempt"), String.class))
+                .isEqualTo("7b0c2a1e-5d0f-4f7e-9a51-2f6f3d1c8e11");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM pg_indexes WHERE schemaname = ? "
+                + "AND tablename IN ('attempt', 'mock_exam', 'mock_answer')", Integer.class, SCRATCH))
+                .as("no index made twice: three primary keys, two unique pairs, two lookups, the client id")
+                .isEqualTo(8);
+        assertThat(jdbc.queryForObject(scratch("SELECT count(*) FROM pg_constraint WHERE contype = 'f' "
+                + "AND conrelid IN ('%s.mock_exam'::regclass, '%1$s.mock_answer'::regclass)"), Integer.class))
+                .as("and no foreign key made twice").isEqualTo(3);
+    }
+
+    private long question(long course, long lecture) {
+        long concept = jdbc.queryForObject(scratch("INSERT INTO %s.concept (course_id, material_id, name) "
+                + "VALUES (?, ?, 'threads') RETURNING id"), Long.class, course, lecture);
+        return jdbc.queryForObject(scratch("INSERT INTO %s.question (concept_id, type, status) "
+                + "VALUES (?, 'MC', 'ACTIVE') RETURNING id"), Long.class, concept);
+    }
+
+    private String mock(long exam) {
+        return jdbc.queryForObject(scratch("INSERT INTO %s.mock_exam (id, exam_id, started_at, finished_at, minutes, "
+                + "total, correct, created_at) VALUES (gen_random_uuid(), ?, now(), now(), 30, 2, 1, now()) "
+                + "RETURNING id::text"), String.class, exam);
+    }
+
+    private void mockAnswer(String mock, long question, int position) {
+        jdbc.update(scratch("INSERT INTO %s.mock_answer (mock_exam_id, question_id, position, picked, correct) "
+                + "VALUES (?::uuid, ?, ?, 0, true)"), mock, question, position);
+    }
+
+    private void attempt(long question, String clientId) {
+        jdbc.update(scratch("INSERT INTO %s.attempt (question_id, verdict, created_at, client_id) "
+                + "VALUES (?, 'CORRECT', now(), ?::uuid)"), question, clientId);
+    }
+
+    private String columnType(String table, String column) {
+        return jdbc.queryForObject("SELECT data_type || ' ' || is_nullable FROM information_schema.columns "
+                + "WHERE table_schema = ? AND table_name = ? AND column_name = ?", String.class, SCRATCH, table, column);
     }
 
     // the tables as ddl-auto left them before Flyway: V1's shape, no history table

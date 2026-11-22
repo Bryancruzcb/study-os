@@ -4,13 +4,16 @@ import com.studyos.domain.Attempt;
 import com.studyos.domain.Course;
 import com.studyos.domain.Exam;
 import com.studyos.domain.Material;
+import com.studyos.domain.MockExam;
 import com.studyos.domain.Question;
 import com.studyos.repo.AttemptRepo;
 import com.studyos.repo.CourseRepo;
 import com.studyos.repo.ExamRepo;
 import com.studyos.repo.MaterialRepo;
+import com.studyos.repo.MockExamRepo;
 import com.studyos.repo.QuestionRepo;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
@@ -27,14 +30,16 @@ public class Owned {
     private final AttemptRepo attempts;
     private final ExamRepo exams;
     private final MaterialRepo materials;
+    private final MockExamRepo mockExams;
 
     public Owned(CourseRepo courses, QuestionRepo questions, AttemptRepo attempts, ExamRepo exams,
-                 MaterialRepo materials) {
+                 MaterialRepo materials, MockExamRepo mockExams) {
         this.courses = courses;
         this.questions = questions;
         this.attempts = attempts;
         this.exams = exams;
         this.materials = materials;
+        this.mockExams = mockExams;
     }
 
     public Course course(Long ownerId, Long courseId) {
@@ -57,7 +62,32 @@ public class Owned {
         return found(materials.findByIdAndCourseOwnerId(materialId, ownerId));
     }
 
+    /**
+     * The answer this account already saved under an id its browser chose, or empty when the id is new.
+     * An id that another account's answer holds is a 404: it can never be saved here, and the other
+     * account's answer must not come back in its place.
+     */
+    public Optional<Attempt> attemptByClientId(Long ownerId, UUID clientId) {
+        Optional<Attempt> mine = attempts.findByClientIdAndQuestionConceptCourseOwnerId(clientId, ownerId);
+        if (mine.isEmpty() && attempts.existsByClientId(clientId)) throw notFound();
+        return mine;
+    }
+
+    /**
+     * The mock already saved under an id for this exam of this account, or empty when the id is new.
+     * An id saved under any other exam, the account's own or someone else's, is a 404.
+     */
+    public Optional<MockExam> mock(Long ownerId, Long examId, UUID mockId) {
+        Optional<MockExam> mine = mockExams.findByIdAndExamIdAndExamCourseOwnerId(mockId, examId, ownerId);
+        if (mine.isEmpty() && mockExams.existsById(mockId)) throw notFound();
+        return mine;
+    }
+
     private static <T> T found(Optional<T> row) {
-        return row.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        return row.orElseThrow(Owned::notFound);
+    }
+
+    private static ResponseStatusException notFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 }

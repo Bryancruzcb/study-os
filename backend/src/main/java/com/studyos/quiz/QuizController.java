@@ -49,6 +49,16 @@ public class QuizController {
         return QuestionReview.from(owned.question(me.id(), id), mapper);
     }
 
+    /* The review of every question the course can still ask, oldest first, in one response. A mock exam
+       and a quiz or study session with no connection mark from this, so it holds every answer key. */
+    @GetMapping("/courses/{courseId}/reviews")
+    public List<QuestionReview> reviews(@AuthenticationPrincipal SignedIn me, @PathVariable Long courseId) {
+        owned.course(me.id(), courseId);
+        return questionRepo.findForReviews(courseId, QuestionStatus.ACTIVE).stream()
+            .map(q -> QuestionReview.from(q, mapper))
+            .toList();
+    }
+
     /* the saved run for this course, or 204 when none has been started yet */
     @GetMapping("/courses/{courseId}/quiz/progress")
     public ResponseEntity<QuizRunView> progress(@AuthenticationPrincipal SignedIn me,

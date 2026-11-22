@@ -6,11 +6,12 @@ import com.studyos.repo.*;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,29 +35,45 @@ public class StudyService {
         this.examPlanner = examPlanner;
     }
 
+    /** Today's questions in the order they are asked, one a due topic, and the day they are for. */
+    public record Today(LocalDate day, List<Question> questions) {}
+
+    /** The question to ask now: the first of today's queue. */
     public Optional<Question> next(Long courseId) {
-        // an exam plan moves due dates, so the course is planned up to today before the queue is read
-        examPlanner.ensureToday(courseId);
-        LocalDate today = LocalDate.now(clock);
-        List<ReviewState> due = examPlanner.askingOrder(courseId,
-            reviewStateRepo.findByConceptCourseIdAndDueDateLessThanEqualOrderByDueDateAsc(courseId, today));
-        for (ReviewState rs : due) {
-            List<Question> candidates = questionRepo.findByConceptIdAndStatus(rs.concept.id, QuestionStatus.ACTIVE);
-            Map<Long, Instant> lastAttemptAt = new HashMap<>();
-            for (Question q : candidates) {
-                lastAttemptAt.put(q.id, attemptRepo.findTopByQuestionIdOrderByCreatedAtDesc(q.id)
-                    .map(a -> a.createdAt)
-                    .orElse(Instant.EPOCH));
-            }
-            Optional<Question> pick = candidates.stream()
-                .min(Comparator.comparing(q -> lastAttemptAt.get(q.id)));
-            if (pick.isPresent()) return pick;
-        }
-        return Optional.empty();
+        return picks(courseId, LocalDate.now(clock)).stream().findFirst().flatMap(questionRepo::findById);
     }
 
+    /** Everything next() would ask today if each answer left the rest of the queue as it is, in that order. */
+    public Today queue(Long courseId) {
+        LocalDate today = LocalDate.now(clock);
+        List<Long> picks = picks(courseId, today);
+        if (picks.isEmpty()) return new Today(today, List.of());
+        Map<Long, Question> byId = new HashMap<>();
+        for (Question q : questionRepo.findWithLectureByIdIn(picks)) byId.put(q.id, q);
+        return new Today(today, picks.stream().map(byId::get).filter(Objects::nonNull).toList());
+    }
+
+    /* The ids of today's questions in asking order. next() and queue() both read this, so the two cannot
+       come to disagree about the order or about which question a topic gets. The reads do not grow with
+       the number of due topics: the due topics with their lectures, the plan's order (which reads the
+       course's exams), and one row a candidate. */
+    private List<Long> picks(Long courseId, LocalDate today) {
+        // an exam plan moves due dates, so the course is planned up to today before the queue is read
+        examPlanner.ensureToday(courseId);
+        List<ReviewState> due = examPlanner.askingOrder(courseId,
+            reviewStateRepo.findByConceptCourseIdAndDueDateLessThanEqualOrderByDueDateAsc(courseId, today));
+        if (due.isEmpty()) return List.of();
+        List<StudyQueue.Candidate> candidates = questionRepo
+            .findDueCandidates(courseId, today, QuestionStatus.ACTIVE).stream()
+            .map(row -> new StudyQueue.Candidate(row.getQuestionId(), row.getConceptId(), row.getLastAttemptAt()))
+            .toList();
+        return StudyQueue.picks(due.stream().map(rs -> rs.concept.id).toList(), candidates);
+    }
+
+    /* clientId, here and on the other answers, is the id the browser gave the answer, or null. It is
+       stored with the attempt, and the unique index on it refuses a second copy of the same answer. */
     @Transactional
-    public Attempt answerMc(Long questionId, int answerIndex) {
+    public Attempt answerMc(Long questionId, int answerIndex, UUID clientId) {
         Question q = questionRepo.findById(questionId).orElseThrow();
         if (q.type != QuestionType.MC) throw new IllegalArgumentException("not an MC question");
         boolean correct = q.correctIndex != null && q.correctIndex == answerIndex;
@@ -66,12 +83,13 @@ public class StudyService {
         a.verdict = correct ? Verdict.CORRECT : Verdict.INCORRECT;
         a.score = correct ? 1.0 : 0.0;
         a.createdAt = Instant.now(clock);
+        a.clientId = clientId;
         applySchedule(a, correct);
         return attemptRepo.save(a);
     }
 
     @Transactional
-    public Attempt answerShort(Long questionId, String answerText) {
+    public Attempt answerShort(Long questionId, String answerText, UUID clientId) {
         Question q = questionRepo.findById(questionId).orElseThrow();
         if (q.type != QuestionType.SHORT_ANSWER) throw new IllegalArgumentException("not a short-answer question");
         GradingService.GradeOutcome out = gradingService.gradeShortAnswer(q, answerText);
@@ -84,9 +102,30 @@ public class StudyService {
         a.feedback = out.feedback();
         a.graderRaw = out.graderRaw();
         a.createdAt = Instant.now(clock);
+        a.clientId = clientId;
         if (out.verdict() != Verdict.PENDING) {
             applySchedule(a, out.verdict() == Verdict.CORRECT);
         }
+        return attemptRepo.save(a);
+    }
+
+    /**
+     * A written answer the student marked against the model answer, which is how the page marks one with
+     * no connection. No model is called and no grader verdict is recorded, so the grader-agreement
+     * figure never counts it. The schedule moves as it does for any graded answer.
+     */
+    @Transactional
+    public Attempt answerSelfMarked(Long questionId, String answerText, boolean correct, UUID clientId) {
+        Question q = questionRepo.findById(questionId).orElseThrow();
+        if (q.type != QuestionType.SHORT_ANSWER) throw new IllegalArgumentException("not a short-answer question");
+        Attempt a = new Attempt();
+        a.question = q;
+        a.givenAnswer = answerText;
+        a.verdict = correct ? Verdict.CORRECT : Verdict.INCORRECT;
+        a.score = correct ? 1.0 : 0.0;
+        a.createdAt = Instant.now(clock);
+        a.clientId = clientId;
+        applySchedule(a, correct);
         return attemptRepo.save(a);
     }
 
