@@ -221,8 +221,11 @@ export function usePackSavedAt(courseId: number): number | null {
   return useSyncExternalStore(onNote, () => notes.get(courseId)?.savedAt ?? null)
 }
 
+/* One read of a pack. Its limit is long because the answer can be large, so running into it is
+   not news about the server: said quietly, it cannot flip the connection cell to waking and
+   back, which would start the same pack again from its first read. */
 async function fetchJson(address: string): Promise<unknown> {
-  const res = await request(address, {}, PACK_READ_TIMEOUT_MS)
+  const res = await request(address, {}, PACK_READ_TIMEOUT_MS, { quiet: true })
   // a course with no quiz started answers its saved run with no content
   if (res.status === 204) return null
   if (!res.ok) throw await failure(res, address)

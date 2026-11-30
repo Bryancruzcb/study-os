@@ -506,8 +506,9 @@
 
 /* ---- how the app stands with the server --------------------------------------- */
 
-/* one calm line above every page: offline, waking, answers waiting to sync. The region is always
-   in the tree so its first line is read out, and takes no room while it is empty */
+/* one calm line above every page: offline, waking, answers waiting to sync. It takes no room
+   while it is empty. What is read out is a separate region, hidden from sight only
+   (shell/ConnectionBanner.tsx), so this rule never takes a status region out of the tree */
 .banner {
   display: flex;
   align-items: center;

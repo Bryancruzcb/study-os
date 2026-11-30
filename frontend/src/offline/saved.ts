@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import { getUser } from '../auth'
-import { untilOnline } from './connection'
+import { getConnection, untilOnline } from './connection'
 import { announceFresh } from './fresh'
-import { cachedRead, savedKey, userPrefix, type Saved } from './reads'
+import { cachedRead, savedKey, userPrefix, type ReadOptions, type Saved } from './reads'
 import { getStore } from './store'
 import { STALE_GRACE_MS, WAKE_PATIENCE_MS } from './timing'
 
@@ -67,7 +67,7 @@ export function useStaleSince(): number | null {
 }
 
 /* A read whose answer is saved under `key` for the signed-in account: `load` fetches it. */
-export function read<T>(key: string, load: () => Promise<T>): Promise<T> {
+export function read<T>(key: string, load: () => Promise<T>, options?: ReadOptions): Promise<T> {
   return cachedRead(key, load, {
     store: getStore(),
     user: getUser,
@@ -75,9 +75,10 @@ export function read<T>(key: string, load: () => Promise<T>): Promise<T> {
     graceMs: STALE_GRACE_MS,
     writtenAt: () => writtenAt,
     untilOnline: () => untilOnline(WAKE_PATIENCE_MS),
+    online: () => getConnection() === 'online',
     announce: announceFresh,
     noteStale,
-  })
+  }, options)
 }
 
 /* the saved copy and when it was saved, without asking the network; undefined with none */

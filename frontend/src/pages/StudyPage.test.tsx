@@ -1,8 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { SERVER_PROBLEM } from '../errors'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, vi } from 'vitest'
 import { api, type AnsweredAttempt, type Attempt, type QuestionReview, type StudyQuestion } from '../api'
+import { announceFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
+import { ANSWER_MAX_CHARS } from '../study'
 import { renderInCourse } from '../test/render'
 import StudyPage from './StudyPage'
 
@@ -331,6 +334,24 @@ test('will not send a blank or whitespace-only short answer to the grader', asyn
   await waitFor(() => expect(screen.getByText(/Correct/)).toBeInTheDocument())
   // the padding is gated on the trim, so it is not part of what gets billed and stored
   expect(api.answer).toHaveBeenCalledWith({ questionId: 10, answerText: 'SYN then SYN-ACK' })
+})
+
+test('the answer box is held to what the server keeps of a written answer', async () => {
+  vi.mocked(api.next).mockResolvedValueOnce(shortAnswer)
+  renderInCourse(<StudyPage />, 'study')
+  expect(await screen.findByRole('textbox', { name: 'Your answer' })).toHaveAttribute('maxlength', String(ANSWER_MAX_CHARS))
+})
+
+test('a lecture list that lands after the saved one is the one the citation is named from', async () => {
+  await renderWithQuestion()
+  expect(await within(meta()).findByText('TCP handshake and Connection setup · slide 3')).toBeInTheDocument()
+
+  // the lecture was given its title since the copy was saved
+  act(() => announceFresh(readKeys.lectures(1), [
+    { id: 4, filename: 'Lecture 3.pdf', lectureTitle: 'Reliable transport', concepts: 2, topics: ['TCP handshake', 'Connection setup'] },
+  ]))
+
+  expect(within(meta()).getByText('Reliable transport · slide 3')).toBeInTheDocument()
 })
 
 test('without the lecture list the citation still names the lecture, never its file', async () => {

@@ -48,8 +48,10 @@ test('renders the wordmark', async () => {
 test('the connection banner sits above the pages, silent while the server answers', async () => {
   render(<App />)
   await screen.findByRole('heading', { name: 'Courses' })
-  const banner = screen.getAllByRole('status').find(region => region.classList.contains('banner'))
+  // the banner's region that is read out, and the bar a sighted student reads
+  const banner = screen.getAllByRole('status').find(region => region.closest('.banner-slot'))
   expect(banner).toBeEmptyDOMElement()
+  expect(document.querySelector('.banner-slot p.banner')).toBeEmptyDOMElement()
   expect(screen.getByRole('main')).not.toContainElement(banner!)
 })
 

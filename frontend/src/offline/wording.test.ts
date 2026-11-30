@@ -1,4 +1,4 @@
-import { bannerLine, packLine, savedWhen, unsyncedAsk, type BannerFacts } from './wording'
+import { bannerLine, packLine, parkedLine, savedWhen, spokenLine, unsyncedAsk, type BannerFacts } from './wording'
 
 const at = (text: string) => new Date(text).getTime()
 const now = at('2026-11-21T14:30:00')
@@ -55,4 +55,35 @@ test('signing out asks only when something has not synced, and counts the answer
   expect(unsyncedAsk(2, 23)).toBe('23 answers have not synced yet. Signing out now deletes them from this device.')
   // a quiz that was cleared offline is a waiting write that carries no answer
   expect(unsyncedAsk(1, 0)).toBe('A saved change has not synced yet. Signing out now deletes it from this device.')
+})
+
+test('what is read out says answers are waiting without counting them, so another answer is not another announcement', () => {
+  const one = spokenLine(facts({ connection: 'offline', answers: 1, staleSince: at('2026-11-21T14:05:00') }))
+  expect(one).toBe("You're offline. Showing what was saved today at 2:05 PM. Answers waiting to sync.")
+  expect(spokenLine(facts({ connection: 'offline', answers: 2, staleSince: at('2026-11-21T14:05:00') }))).toBe(one)
+  expect(spokenLine(facts({ connection: 'offline', answers: 40, staleSince: at('2026-11-21T14:05:00') }))).toBe(one)
+  // it still says when they start to wait and when they have gone
+  expect(spokenLine(facts({ connection: 'offline' }))).toBe("You're offline.")
+  expect(spokenLine(facts({ answers: 3, stalled: true }))).toBe('Answers waiting to sync.')
+})
+
+test('what is read out is silent exactly when the line on screen is', () => {
+  for (const connection of ['online', 'offline', 'waking'] as const) {
+    for (const answers of [0, 1, 5]) {
+      for (const stalled of [false, true]) {
+        for (const staleSince of [null, at('2026-11-21T14:05:00')]) {
+          const f = facts({ connection, answers, stalled, staleSince })
+          expect(spokenLine(f) === null).toBe(bannerLine(f) === null)
+        }
+      }
+    }
+  }
+})
+
+test('a write set aside is named, and several are counted', () => {
+  expect(parkedLine([])).toBeNull()
+  expect(parkedLine([{ what: 'an answer' }]))
+    .toBe('Study OS could not sync an answer. The server kept failing on it, so it is kept on this device.')
+  expect(parkedLine([{ what: 'an answer' }, { what: 'a mock exam' }]))
+    .toBe('Study OS could not sync 2 saved changes. The server kept failing on them, so they are kept on this device.')
 })

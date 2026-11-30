@@ -3,8 +3,9 @@ import {
   breakdown, byQuestion, caughtUp, chosenExam, clock, deadlineOf, defaultMinutes, drawMock, examPool, finishedRun,
   isAnswered, markMock, minutesFor, movedTo, navLabel, navRows, newRun, questionCount, ranOut, saveLine, saveState,
   score, setupDefaults, sittingLine, spokenTime, timeLeft, timeUsed, timeWarning, toSave, unanswered, unansweredLine,
-  unmarked, withAnswer, withMark, written, DEFAULT_QUESTIONS, MAX_QUESTIONS, type MockRun,
+  said, unmarked, withAnswer, withMark, written, DEFAULT_QUESTIONS, MAX_QUESTIONS, TIME_RAN_OUT, type MockRun,
 } from './mock'
+import { ANSWER_MAX_CHARS } from './study'
 
 const question = (id: number, conceptId: number, lectureId: number, type: 'MC' | 'SHORT_ANSWER' = 'MC'): QuizQuestion => ({
   id, conceptId, lectureId, topic: `Topic ${conceptId}`, lecture: `Lecture ${lectureId}.pdf`, type,
@@ -356,6 +357,13 @@ describe('marking', () => {
     })
   })
 
+  test('a written answer longer than the server keeps is cut to what it keeps, so the whole result is not refused', () => {
+    const long = { ...sat, answers: { ...sat.answers, 4: { picked: null, text: 'x'.repeat(ANSWER_MAX_CHARS + 500) } } }
+    const sent = toSave(long, exam5, markMock(long, exam5, keys)).answers[3]
+    expect(sent.text).toHaveLength(ANSWER_MAX_CHARS)
+    expect(sent.correct).toBe(true)
+  })
+
   test('a blank written answer carries no mark and no text', () => {
     const blank = { ...sat, answers: { ...sat.answers, 5: { picked: null, text: '   ' } } }
     expect(toSave(blank, exam5, markMock(blank, exam5, keys)).answers[4])
@@ -379,11 +387,40 @@ describe('where the result stands', () => {
     expect(saveState(null, 'waking', false)).toBe('waiting')
   })
 
+  test('a result the server kept failing on is set aside on this device, whatever the connection', () => {
+    expect(saveState(null, 'online', false, true)).toBe('aside')
+    expect(saveState(null, 'offline', true, true)).toBe('aside')
+    // the server's answer still decides once there is one
+    expect(saveState(saved, 'online', false, true)).toBe('saved')
+    expect(saveLine('aside', null)).toBe('Saved on this device. The server kept failing on it, so it has not synced.')
+  })
+
   test('each state has its sentence', () => {
     expect(saveLine('saved', saved)).toBe('Saved to your account.')
     expect(saveLine('sending', null)).toBe('Saving to your account…')
     expect(saveLine('waiting', null)).toBe('Saved on this device. It will sync when Study OS can reach the server.')
     expect(saveLine('refused', refused))
       .toBe('Study OS could not save this mock exam. That isn\'t there any more. It may have been deleted.')
+  })
+})
+
+describe('what a screen reader is told as the exam goes', () => {
+  const sitting = newRun('m', 3, [1, 2], 10, START)
+
+  test('nothing with no exam open, and the time marks while one is being sat', () => {
+    expect(said(null, 0)).toBe('')
+    expect(said(sitting, 10 * MINUTE)).toBe('')
+    expect(said(sitting, 5 * MINUTE)).toBe('Five minutes left.')
+    expect(said(sitting, MINUTE)).toBe('One minute left.')
+  })
+
+  test('that the time ran out, once it has, for as long as that exam is open', () => {
+    const ended = caughtUp(sitting, START + 10 * MINUTE)
+    expect(said(ended, 0)).toBe(TIME_RAN_OUT)
+    expect(TIME_RAN_OUT).toBe('Time ran out, so the exam finished by itself.')
+  })
+
+  test('nothing when the student finished it themselves', () => {
+    expect(said(finishedRun(sitting, START + 3 * MINUTE), 7 * MINUTE)).toBe('')
   })
 })

@@ -45,9 +45,9 @@ export interface BannerFacts {
   now: number
 }
 
-/* null when there is nothing to say: online, with every answer live and nothing stuck */
-export function bannerLine({ connection, answers, stalled, staleSince, now }: BannerFacts): string | null {
-  const waiting = answers > 0 ? `${plural(answers, 'answer')} waiting to sync.` : null
+/* the line, given how it says that answers are waiting; null when there is nothing to say */
+function lineWith({ connection, answers, stalled, staleSince, now }: BannerFacts, waitingSays: (answers: number) => string): string | null {
+  const waiting = answers > 0 ? waitingSays(answers) : null
   const saved = staleSince === null ? null : `Showing what was saved ${savedWhen(staleSince, now)}.`
   const parts = connection === 'online'
     // the server is answering: a saved copy is on screen only because an answer was an error
@@ -55,4 +55,26 @@ export function bannerLine({ connection, answers, stalled, staleSince, now }: Ba
     : [connection === 'offline' ? "You're offline." : 'Waking the server. This can take a minute.', saved, waiting]
   const said = parts.filter(part => part !== null)
   return said.length === 0 ? null : said.join(' ')
+}
+
+/* The line on the bar. null when there is nothing to say: online, with every answer live and
+   nothing stuck. */
+export function bannerLine(facts: BannerFacts): string | null {
+  return lineWith(facts, answers => `${plural(answers, 'answer')} waiting to sync.`)
+}
+
+/* The same line as it is read out. A status region is read again, whole, whenever its text
+   changes, so this one leaves the count to the bar: it says that answers are waiting when the
+   first one starts to, and is not said again for the second. */
+export function spokenLine(facts: BannerFacts): string | null {
+  return lineWith(facts, () => 'Answers waiting to sync.')
+}
+
+/* What the banner says about writes the outbox set aside because the server kept failing on
+   them; null with none. */
+export function parkedLine(parked: readonly { what: string }[]): string | null {
+  if (parked.length === 0) return null
+  return parked.length === 1
+    ? `Study OS could not sync ${parked[0].what}. The server kept failing on it, so it is kept on this device.`
+    : `Study OS could not sync ${parked.length} saved changes. The server kept failing on them, so they are kept on this device.`
 }

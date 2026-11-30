@@ -1,9 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { SERVER_PROBLEM } from '../errors'
 import userEvent from '@testing-library/user-event'
 import { Route } from 'react-router-dom'
 import { vi } from 'vitest'
 import { api } from '../api'
+import { announceFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 import { renderBank, renderBankInBrowser } from '../test/render'
 
 const course = { id: 1, name: 'CS 158A', term: 'Fall 2026', concepts: 2, questions: 3, dueToday: 2, archived: false }
@@ -71,6 +73,19 @@ test('picking a concept in the list opens it on the right', async () => {
   expect(await screen.findByRole('heading', { level: 2, name: 'Sockets' })).toBeInTheDocument()
   expect(screen.getByText('What does bind do?')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: /Sockets/ })).toHaveClass('is-current')
+})
+
+test('a bank that opened on a saved copy takes the fresher one when it lands, so a lecture that finished ingesting appears', async () => {
+  renderBank('/courses/1/bank')
+  expect(await screen.findByText('2 concepts')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: /Congestion control/ })).not.toBeInTheDocument()
+
+  act(() => announceFresh(readKeys.bank(1), [...bank, {
+    id: 7, name: 'Congestion control', summary: 'slow start', sourcePages: '2', lecture: 'Lecture 4.pdf', questions: [],
+  }]))
+
+  expect(screen.getByRole('link', { name: /Congestion control/ })).toBeInTheDocument()
+  expect(screen.getByText('3 concepts')).toBeInTheDocument()
 })
 
 test('an empty bank says what to do next', async () => {

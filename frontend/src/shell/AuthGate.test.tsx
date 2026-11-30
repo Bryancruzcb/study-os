@@ -1,9 +1,13 @@
 import { useEffect } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { vi } from 'vitest'
 import { api } from '../api'
-import { clearInvite, getInvite, getUser, markSignedOut, setUser, takeInviteFromLink } from '../auth'
+import {
+  LAST_USER_KEY, clearInvite, getInvite, getLastAccount, getUser, markAccountShown, markSignedOut, setUser, signOut, signOutOwed,
+  signOutPaid, takeInviteFromLink,
+} from '../auth'
 import { ApiFailure, OFFLINE, SERVER_PROBLEM, WAKING } from '../errors'
 import { reportOutcome } from '../offline/connection'
 import { AUTH_RETRY_MS } from '../offline/timing'
@@ -27,7 +31,9 @@ const auth = vi.mocked(api.auth)
 
 // who is signed in is module state, so every test starts signed out with no invite
 beforeEach(() => {
+  signOutPaid()
   setUser(null)
+  forgetLastAccount()
   clearInvite()
   reportOutcome('answered')
   // the count of checks, and any answer a test queued and did not use, start over
@@ -36,7 +42,19 @@ beforeEach(() => {
   auth.config.mockResolvedValue({ inviteRequired: false })
 })
 
-const gate = () => render(<AuthGate><p>the pages</p></AuthGate>)
+/* where the router stands, so a test can see which page a sign-in landed on */
+function Where() {
+  return <p data-testid="where">{useLocation().pathname}</p>
+}
+
+const gate = (at = '/') => render(
+  <MemoryRouter initialEntries={[at]}><AuthGate><p>the pages</p><Where /></AuthGate></MemoryRouter>)
+const where = () => screen.getByTestId('where').textContent
+
+function forgetLastAccount() {
+  localStorage.removeItem(LAST_USER_KEY)
+  markAccountShown(null)
+}
 
 test('a skeleton shows while the session is checked, then a signed-in account gets the pages', async () => {
   let answer: (name: string | null) => void = () => {}
@@ -150,7 +168,7 @@ test('the server naming a different account from the remembered one starts the p
     useEffect(() => { mounts += 1 }, [])
     return <p>the pages</p>
   }
-  render(<AuthGate><Page /></AuthGate>)
+  render(<MemoryRouter><AuthGate><Page /></AuthGate></MemoryRouter>)
   await waitFor(() => expect(getUser()).toBe('ana'))
   await waitFor(() => expect(mounts).toBe(2))
 })
@@ -228,4 +246,154 @@ test('forgetting a password then setting a new one signs the account in', async 
   expect(auth.resetPassword).toHaveBeenCalledWith('reset-token-one', 'new password')
   expect(await screen.findByText('the pages')).toBeInTheDocument()
   expect(getUser()).toBe('bryan')
+})
+
+describe('a sign-out the server has not heard yet', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    signOutPaid()
+    vi.useRealTimers()
+  })
+
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  const retry = () => act(async () => { await vi.advanceTimersByTimeAsync(AUTH_RETRY_MS) })
+
+  test('a reload while it is owed opens on the sign-in form, and the session still alive on the server is not used to sign back in', async () => {
+    // bryan signed out with no connection; the page is opened again and the server can now be reached
+    setUser('bryan')
+    signOut()
+    auth.me.mockResolvedValue('bryan')
+
+    gate('/courses/1/study')
+    await settle()
+
+    expect(screen.getByLabelText('Username')).toBeInTheDocument()
+    expect(screen.queryByText('the pages')).not.toBeInTheDocument()
+    expect(getUser()).toBeNull()
+    expect(auth.me).not.toHaveBeenCalled()
+    expect(signOutOwed()).toBe(true)
+  })
+
+  test('a check that was still retrying when the account signed out does not sign it back in when the server answers', async () => {
+    setUser('bryan')
+    auth.me.mockRejectedValueOnce(new ApiFailure('offline', OFFLINE)).mockResolvedValue('bryan')
+    gate()
+    await settle()
+    expect(screen.getByText('the pages')).toBeInTheDocument()
+
+    // Sign out, offline: the logout does not reach the server
+    act(() => signOut())
+    expect(screen.getByLabelText('Username')).toBeInTheDocument()
+
+    // the connection is back
+    await retry()
+    await retry()
+
+    expect(screen.getByLabelText('Username')).toBeInTheDocument()
+    expect(screen.queryByText('the pages')).not.toBeInTheDocument()
+    expect(getUser()).toBeNull()
+    // the checking stopped with the sign-out
+    expect(auth.me).toHaveBeenCalledTimes(1)
+  })
+
+  test('a check already on its way when the account signed out is not believed when it lands', async () => {
+    setUser('bryan')
+    let answer: (name: string | null) => void = () => {}
+    auth.me.mockReturnValue(new Promise<string | null>(resolve => { answer = resolve }))
+    gate()
+    await settle()
+
+    act(() => signOut())
+    // the sign-out reached the server after the check did, so the check still names the account
+    signOutPaid()
+    await act(async () => answer('bryan'))
+
+    expect(getUser()).toBeNull()
+    expect(screen.getByLabelText('Username')).toBeInTheDocument()
+  })
+
+  test('signing in from that form opens the pages again', async () => {
+    vi.useRealTimers()
+    setUser('bryan')
+    signOut()
+    auth.login.mockResolvedValue('bryan')
+    const user = userEvent.setup()
+    gate()
+
+    await user.type(await screen.findByLabelText('Username'), 'bryan')
+    await user.type(screen.getByLabelText('Password'), 'correct horse')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByText('the pages')).toBeInTheDocument()
+  })
+})
+
+describe('where a sign-in lands', () => {
+  async function signIn(name: string) {
+    const user = userEvent.setup()
+    auth.login.mockResolvedValue(name)
+    await user.type(await screen.findByLabelText('Username'), name)
+    await user.type(screen.getByLabelText('Password'), 'correct horse')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    await screen.findByText('the pages')
+  }
+
+  test('a different account from the one this browser last held lands on Home, not on the last account\'s page', async () => {
+    markAccountShown('ana')
+    gate('/courses/1/study')
+
+    await signIn('bryan')
+
+    expect(where()).toBe('/')
+    expect(getLastAccount()).toBe('bryan')
+  })
+
+  test('a new account made on a browser that held another lands on Home too', async () => {
+    markAccountShown('ana')
+    const user = userEvent.setup()
+    auth.signup.mockResolvedValue('friend')
+    gate('/courses/1/quiz')
+
+    await user.click(await screen.findByRole('button', { name: 'Make an account' }))
+    await user.type(screen.getByLabelText('Username'), 'friend')
+    await user.type(screen.getByLabelText('Password'), 'correct horse')
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+    await screen.findByText('the pages')
+
+    expect(where()).toBe('/')
+  })
+
+  test('the same account signing in again stays where it was', async () => {
+    markAccountShown('bryan')
+    gate('/courses/1/study')
+
+    await signIn('bryan')
+
+    expect(where()).toBe('/courses/1/study')
+  })
+
+  test('the first account on this browser opens where the address points', async () => {
+    gate('/courses/1/study')
+
+    await signIn('bryan')
+
+    expect(where()).toBe('/courses/1/study')
+    expect(getLastAccount()).toBe('bryan')
+  })
+
+  test('the pages of the page it is leaving are never drawn for the new account', async () => {
+    markAccountShown('ana')
+    const seen: string[] = []
+    function Page() {
+      const { pathname } = useLocation()
+      useEffect(() => { seen.push(pathname) }, [pathname])
+      return <p>the pages</p>
+    }
+    auth.me.mockResolvedValue('bryan')
+    render(<MemoryRouter initialEntries={['/courses/1/study']}><AuthGate><Page /></AuthGate></MemoryRouter>)
+
+    await screen.findByText('the pages')
+
+    expect(seen).toEqual(['/'])
+  })
 })

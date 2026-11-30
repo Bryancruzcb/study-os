@@ -11,6 +11,15 @@ import { AUTH_CHECK_TIMEOUT_MS, READ_TIMEOUT_MS, WRITE_TIMEOUT_MS } from './timi
    it sends a write that waited. It adds the CSRF token to a write, gives up after a timeout,
    tells the connection cell how the request ended, and marks the page signed out on a 401. */
 
+export interface RequestOptions {
+  /* A background read with a long limit (a course's pack): being held past it says the answer is
+     big or the line is slow, not that the server is asleep, so the connection cell is not told. */
+  quiet?: boolean
+}
+
+/* statuses whose answer has no body, which a Response cannot be built with one for */
+const NO_BODY: ReadonlySet<number> = new Set([204, 205, 304])
+
 const isWrite = (method: string) => method !== 'GET' && method !== 'HEAD'
 
 /* read fresh on every write, because signing in replaces the token; it is never stored */
@@ -21,8 +30,14 @@ function csrfToken(): string | null {
 
 /* `timeoutMs` null waits for as long as the request takes: an upload, or questions being written.
    Throws an ApiFailure of kind offline (no answer at all) or waking (held past the timeout, or
-   the host's 503); any other response is returned for the caller to read. */
-export async function request(url: string, init: RequestInit = {}, timeoutMs?: number | null): Promise<Response> {
+   the host's 503); any other response is returned for the caller to read.
+
+   The limit covers the whole answer, body included. The body is read here, before the timer is
+   stopped, and handed on in a Response that already holds it: an answer that stalls after its
+   headers is given up on like one that never started, and no caller waits on it for ever. */
+export async function request(
+  url: string, init: RequestInit = {}, timeoutMs?: number | null, options: RequestOptions = {},
+): Promise<Response> {
   const headers = new Headers(init.headers)
   const method = (init.method ?? 'GET').toUpperCase()
   if (isWrite(method)) {
@@ -34,11 +49,14 @@ export async function request(url: string, init: RequestInit = {}, timeoutMs?: n
   const timer = limit === null ? undefined : setTimeout(() => controller.abort(), limit)
   let res: Response
   try {
-    res = await fetch(url, { ...init, headers, signal: controller.signal })
+    const answer = await fetch(url, { ...init, headers, signal: controller.signal })
+    const body = await answer.arrayBuffer()
+    res = new Response(NO_BODY.has(answer.status) || body.byteLength === 0 ? null : body,
+      { status: answer.status, statusText: answer.statusText, headers: answer.headers })
   } catch (cause) {
     if (controller.signal.aborted) {
       console.debug(`${method} ${url} was held past ${limit} ms`)
-      reportOutcome('timeout')
+      if (!options.quiet) reportOutcome('timeout')
       throw new ApiFailure('waking', WAKING)
     }
     // fetch throws only when no answer came back at all: offline, or the server is down
@@ -107,6 +125,26 @@ const sendWaiting = (write: QueuedWrite): Promise<Response> => request(write.pat
   ...(write.body === null ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(write.body) }),
 })
 
+/* Whether a 2xx is the answer a queued write expects from the server. Every one of them answers
+   with JSON, except a delete, which answers 204 with nothing. Anything else with a 2xx (a page
+   of HTML from a dev server without its proxy, an empty 204 to a POST) did not come from the
+   backend, and the write was not taken. */
+export function isExpectedAnswer(method: string, status: number, contentType: string | null): boolean {
+  if (status === 204) return method === 'DELETE'
+  return (contentType ?? '').includes('application/json')
+}
+
+/* Whether the server is answering other requests properly right now: the outbox asks before it
+   sets a write aside for failing, so that an outage sets nothing aside. "Who is signed in" goes
+   through the session and the database, as a write does. */
+export async function serverAnswering(): Promise<boolean> {
+  try {
+    return (await request('/api/auth/me', {}, AUTH_CHECK_TIMEOUT_MS)).ok
+  } catch {
+    return false
+  }
+}
+
 /* How the outbox sends a write that waited. The token comes from the cookie now, at send time.
 
    A write that waited can be the first thing a visit sends, and then there is no cookie to read:
@@ -130,7 +168,16 @@ export async function sendQueued(write: QueuedWrite): Promise<SendResult> {
     console.debug(`${res.status} ${write.path}`)
     return { type: 'answered', status: res.status, body: null, sentence: failureMessage(res.status, sent) }
   }
-  const type = res.headers.get('content-type') ?? ''
-  const body: unknown = type.includes('application/json') ? await res.json().catch(() => null) : null
-  return { type: 'answered', status: res.status, body, sentence: null }
+  const type = res.headers.get('content-type')
+  if (!isExpectedAnswer(write.method, res.status, type)) {
+    console.debug(`${write.method} ${write.path} answered ${res.status} with ${type ?? 'no content type'}, which is not the server's answer to it`)
+    return { type: 'unreachable' }
+  }
+  if (res.status === 204) return { type: 'answered', status: res.status, body: null, sentence: null }
+  try {
+    return { type: 'answered', status: res.status, body: await res.json() as unknown, sentence: null }
+  } catch {
+    // an answer cut short: the write may have been taken, and sending it again is safe
+    return { type: 'unreachable' }
+  }
 }

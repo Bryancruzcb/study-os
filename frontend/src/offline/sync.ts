@@ -1,15 +1,20 @@
-import { getUser, onAuthChange } from '../auth'
+import { followOtherTabs, getUser, onAuthChange, signOutOwed } from '../auth'
 import { clearOtherRuns, clearRuns } from '../mockRun'
 import { getConnection, onConnectionChange, watchConnection } from './connection'
 import { outbox } from './outbox'
 import { getOpenCourse, onOpenCourse, packer, resetPacks } from './pack'
 import { clearOtherAccounts, clearSaved, getStaleSince, onStaleChange, refreshStale, resetStale } from './saved'
-import { OUTBOX_RETRY_MS, PACK_SETTLE_MS, STALE_RETRY_MS } from './timing'
+import { settleSignOut } from './signout'
+import { OUTBOX_RETRY_MS, PACK_SETTLE_MS, SIGN_OUT_RETRY_MS, STALE_RETRY_MS } from './timing'
 
 /* What keeps saved data and waiting writes in step with who is signed in and whether the server
    can be reached. App starts it once and stops it on unmount.
 
    - the connection is watched (browser events, and a ping while not online);
+   - an account that signs in or out in another tab is followed here;
+   - a sign-out the server has not heard (made offline, or while it was asleep) is sent when
+     sync starts, when the connection comes back, and every SIGN_OUT_RETRY_MS while a server
+     that can be reached answers it with an error;
    - an account that signs in clears every other account's saved data, then its own waiting
      writes are loaded and sent;
    - the connection coming back sends what waited, and asks again for every saved copy that was
@@ -24,6 +29,21 @@ export function startSync(): () => void {
   let retry: ReturnType<typeof setTimeout> | null = null
   let reread: ReturnType<typeof setTimeout> | null = null
   let packing: ReturnType<typeof setTimeout> | null = null
+  let leaving: ReturnType<typeof setTimeout> | null = null
+  let stopped = false
+
+  // Sends the sign-out the server is owed. One that got no answer waits for the connection to
+  // come back, which calls this again; one the server answered with an error is tried on a timer
+  const signOutOnServer = () => {
+    if (!signOutOwed()) return
+    void settleSignOut().then(paid => {
+      if (paid || stopped || leaving !== null || getConnection() !== 'online') return
+      leaving = setTimeout(() => {
+        leaving = null
+        signOutOnServer()
+      }, SIGN_OUT_RETRY_MS)
+    })
+  }
 
   const send = () => {
     if (getUser() !== null && getConnection() === 'online') void outbox.drain()
@@ -50,11 +70,14 @@ export function startSync(): () => void {
     const cleared = user === null ? Promise.resolve() : clearOtherAccounts(user)
     void cleared.catch(() => undefined).then(() => outbox.reload()).then(send)
     pack()
+    signOutOnServer()
   }
 
+  const stopTabs = followOtherTabs()
   const stopAccount = onAuthChange(account)
   const stopConnection = onConnectionChange(() => {
     if (getConnection() !== 'online') return
+    signOutOnServer()
     refreshStale()
     send()
     pack()
@@ -85,7 +108,9 @@ export function startSync(): () => void {
   account()
 
   return () => {
+    stopped = true
     stopWatching()
+    stopTabs()
     stopAccount()
     stopConnection()
     stopCourse()
@@ -94,6 +119,7 @@ export function startSync(): () => void {
     if (retry !== null) clearTimeout(retry)
     if (reread !== null) clearTimeout(reread)
     if (packing !== null) clearTimeout(packing)
+    if (leaving !== null) clearTimeout(leaving)
   }
 }
 

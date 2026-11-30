@@ -6,11 +6,13 @@ import { NOT_SAVED, messageOf } from '../errors'
 import { lectureNames, lectureOf, type LectureFor } from '../lectures'
 import {
   byQuestion, caughtUp, chosenExam, CLOCK_TICK_MS, deadlineOf, drawMock, examPool, finishedRun, markMock, movedTo,
-  newRun, saveLine, saveState, timeLeft, toSave, unanswered, unmarked, withAnswer, withMark, type MockRun,
+  newRun, said, saveLine, saveState, timeLeft, toSave, unanswered, unmarked, withAnswer, withMark, type MockRun,
 } from '../mock'
 import { clearRun, loadRun, saveRun } from '../mockRun'
 import { useConnection } from '../offline/connection'
-import { useOutbox } from '../offline/outbox'
+import { useFresh } from '../offline/fresh'
+import { mockWrite, readKeys } from '../offline/keys'
+import { outbox as waitingWrites, useOutbox } from '../offline/outbox'
 import { asked } from '../quiz'
 import { forExam, type ReadinessState } from '../readiness'
 import type { CourseContext } from '../shell/CourseLayout'
@@ -35,19 +37,25 @@ const NOT_HANDED: Handover = { step: 'none' }
    review date; it feeds the exam's readiness. */
 export default function MockPage() {
   const { course } = useOutletContext<CourseContext>()
-  const [loaded, setLoaded] = useState<{ questions: QuizQuestion[]; exams: Exam[] } | null>(null)
+  const [questions, setQuestions] = useState<QuizQuestion[] | null>(null)
+  const [exams, setExams] = useState<Exam[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let current = true
-    Promise.all([api.quiz(course.id), api.exams(course.id)])
-      .then(([questions, exams]) => { if (current) setLoaded({ questions, exams }) })
-      .catch(e => { if (current) setError(messageOf(e)) })
+    const failed = (e: unknown) => { if (current) setError(messageOf(e)) }
+    api.quiz(course.id).then(list => { if (current) setQuestions(list) }, failed)
+    api.exams(course.id).then(list => { if (current) setExams(list) }, failed)
     return () => { current = false }
   }, [course.id])
+  // Either list may be this device's saved copy, with the server's still on its way. The fresher
+  // one is taken when it lands, as a reload would take it: a question that has left the bank
+  // leaves the exam too, which the server would refuse the whole result over
+  useFresh(readKeys.quiz(course.id), setQuestions)
+  useFresh(readKeys.exams(course.id), setExams)
 
   if (error) return <div className="quiz"><p className="alert" role="alert">{error}</p></div>
-  if (!loaded) {
+  if (!questions || !exams) {
     return (
       <div className="quiz">
         <Loading what="the mock exam">
@@ -60,7 +68,7 @@ export default function MockPage() {
       </div>
     )
   }
-  return <MockDesk courseId={course.id} courseName={course.name} questions={loaded.questions} exams={loaded.exams} />
+  return <MockDesk courseId={course.id} courseName={course.name} questions={questions} exams={exams} />
 }
 
 /* the page once the course's questions and exams are in */
@@ -87,6 +95,9 @@ function MockDesk({ courseId, courseName, questions, exams }: {
   const [keysAsked, setKeysAsked] = useState(0)
   // the exam's earlier mocks, which pre-fill the setup, tagged with the exam they belong to
   const [mocks, setMocks] = useState<{ examId: number; list: MockExam[] } | null>(null)
+  // The mock just sat on this page, which is the exam's last mock whatever the list above says:
+  // that list was read before it, and the next read may land late or, with no connection, never
+  const [sat, setSat] = useState<{ examId: number; total: number; minutes: number } | null>(null)
   // the course's readiness as it stood before this mock, for "up from 68%"
   const [before, setBefore] = useState<ReadinessState>('loading')
   // bumped by New mock exam, so the figures above are read again
@@ -241,15 +252,19 @@ function MockDesk({ courseId, courseName, questions, exams }: {
 
   function pickExam(id: number) {
     setParams({ exam: String(id) }, { replace: true })
-    // an exam that already has a sitting in this browser opens on it
+    // an exam that already has a sitting in this browser opens on it, with the clock where it
+    // stands now: nothing has read the time while the setup was on screen
     const kept = loadRun(user, id)
     if (kept) {
+      const opened = Date.now()
       setHandover(NOT_HANDED)
-      setRun(caughtUp(kept, Date.now()))
+      setNow(opened)
+      setRun(caughtUp(kept, opened))
     }
   }
 
   function again() {
+    if (active) setSat({ examId: active.examId, total: quiz.length, minutes: active.minutes })
     sent.current = null
     setRun(null)
     setHandover(NOT_HANDED)
@@ -265,7 +280,7 @@ function MockDesk({ courseId, courseName, questions, exams }: {
   if (!exam) return <NoExam passed={exams.length > 0} />
 
   const pool = examPool(questions, exam.lectureIds)
-  const last = mocks?.examId === exam.id ? mocks.list[0] ?? null : undefined
+  const last = sat?.examId === exam.id ? sat : mocks?.examId === exam.id ? mocks.list[0] ?? null : undefined
   const keys = keysError
     ? (
       <div className="alert" role="alert">
@@ -276,11 +291,16 @@ function MockDesk({ courseId, courseName, questions, exams }: {
     )
     : <Loading what="the answers" />
   const outcome = handover.step === 'kept' ? handover.outcome : null
-  const saving = saveState(outcome, connection, outbox.stalled)
+  // the outbox set this mock's result aside after the server kept failing on it
+  const aside = active !== null && outbox.parked.some(write => mockWrite.parse(write.replaceKey)?.mockId === active.id)
+  const saving = saveState(outcome, connection, outbox.stalled, aside)
 
   return (
     <div className={sitting ? 'quiz quiz--desk' : 'quiz'}>
       {error && <p className="alert" role="alert">{error}</p>}
+      {/* one region for the whole exam, kept through every screen, so what it says last (that the
+          time ran out) is read out even though the caret has moved on to the marking */}
+      <p className="mock-said visually-hidden" role="status">{said(active, timeLeft(active ? deadlineOf(active) : 0, now))}</p>
 
       {phase === 'setup' && (
         <MockSetup exam={exam} ahead={exams.filter(e => e.status !== 'past')} pool={pool} courseName={courseName}
@@ -290,7 +310,11 @@ function MockDesk({ courseId, courseName, questions, exams }: {
       {phase === 'sitting' && active && (
         <MockSitting exam={exam} run={active} quiz={quiz} at={at} left={timeLeft(deadlineOf(active), now)}
           asking={asking} landing={takeLanding}
-          onAnswer={(q, answer) => change(open => withAnswer(open, q.id, answer))}
+          onAnswer={(q, answer) => {
+            // an answer that leaves nothing blank answers Finish exam's question too
+            if (unanswered(withAnswer(active, q.id, answer), quiz).length === 0) setAsking(false)
+            change(open => withAnswer(open, q.id, answer))
+          }}
           onGo={index => change(open => movedTo(open, index))}
           onFinish={() => finish(false)} onFinishAnyway={() => finish(true)} onKeepGoing={() => setAsking(false)} />
       )}
@@ -304,7 +328,7 @@ function MockDesk({ courseId, courseName, questions, exams }: {
         <MockResult exam={exam} run={active} quiz={quiz} reviews={reviews} lectureFor={lectureFor}
           status={handover.step === 'failed'
             ? { state: 'refused', line: `Study OS could not keep this mock exam. ${handover.reason}`, retry: retrySave }
-            : { state: saving, line: saveLine(saving, outcome) }}
+            : { state: saving, line: saveLine(saving, outcome), retry: saving === 'aside' ? () => { void waitingWrites.retryParked() } : undefined }}
           after={outcome?.saved && outcome.readiness ? forExam(outcome.readiness, exam.id) : null}
           before={forExam(before, exam.id)} landing={takeLanding} onAgain={again} />
       ) : keys)}

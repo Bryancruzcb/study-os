@@ -3,9 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { api } from '../api'
-import { getUser, setUser } from '../auth'
+import { getUser, setUser, signOutOwed, signOutPaid } from '../auth'
 import { reportOutcome } from '../offline/connection'
-import { outbox } from '../offline/outbox'
+import { PARK_AFTER_SERVER_ERRORS, outbox } from '../offline/outbox'
 import { getStore, memoryStore, setStore } from '../offline/store'
 import Nav from './Nav'
 
@@ -16,6 +16,9 @@ vi.mock('../api', () => ({
 }))
 
 const at = (path: string) => render(<MemoryRouter initialEntries={[path]}><Nav /></MemoryRouter>)
+
+// the api is replaced whole here, so nothing pays a sign-out off: each test starts with none owed
+afterEach(() => signOutPaid())
 
 test('inside a course, Courses is the current page and says so to assistive tech', () => {
   at('/courses/2/study')
@@ -40,6 +43,22 @@ test('the signed-in account is named in the bar and can sign out from it', async
   expect(api.auth.logout).toHaveBeenCalled()
   await waitFor(() => expect(getUser()).toBeNull())
   expect(screen.queryByText('bryan')).not.toBeInTheDocument()
+})
+
+test('signing out does not wait for the server: the account leaves this browser at once, and the sign-out is owed until the server has it', async () => {
+  // the server is asleep, or there is no connection: the request never comes back
+  vi.mocked(api.auth.logout).mockClear()
+  vi.mocked(api.auth.logout).mockReturnValueOnce(new Promise(() => {}))
+  setUser('bryan')
+  at('/courses/2/study')
+
+  await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+  expect(getUser()).toBeNull()
+  expect(screen.queryByText('bryan')).not.toBeInTheDocument()
+  expect(signOutOwed()).toBe(true)
+  expect(api.auth.logout).toHaveBeenCalledTimes(1)
+  signOutPaid()
 })
 
 test('signed out, the bar names nobody', () => {
@@ -133,12 +152,31 @@ describe('signing out with answers that have not synced', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(screen.getByRole('group')).toBeInTheDocument()
 
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(null, { status: 204 })))
+    // the server's answer to a study answer is the attempt it saved, as JSON
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ id: 1 }), { status: 200, headers: { 'content-type': 'application/json' } })))
     reportOutcome('answered')
     await outbox.drain()
     vi.unstubAllGlobals()
 
     await waitFor(() => expect(screen.queryByRole('group')).not.toBeInTheDocument())
+    expect(getUser()).toBe('bryan')
+  })
+
+  test('an answer set aside because the server kept failing on it is asked about too: signing out deletes it', async () => {
+    reportOutcome('answered')
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => (url === '/api/auth/me'
+      ? new Response(JSON.stringify({ username: 'bryan' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      : new Response(null, { status: 500 }))))
+    await waiting(1)
+    for (let n = 0; n < PARK_AFTER_SERVER_ERRORS; n++) await outbox.drain()
+    vi.unstubAllGlobals()
+    expect(outbox.getState()).toMatchObject({ writes: 0, parked: [expect.anything()] })
+    at('/')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(screen.getByRole('group')).toHaveTextContent('1 answer has not synced yet. Signing out now deletes it from this device.')
     expect(getUser()).toBe('bryan')
   })
 

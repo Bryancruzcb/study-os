@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { reportMissingFile } from '../offline/update'
 
 type Mermaid = (typeof import('mermaid'))['default']
 
@@ -17,8 +18,17 @@ const INK_DIM = '#5b574d' // --ink-dim
    needs it, so it loads with the first diagram on screen, once */
 let loading: Promise<Mermaid> | null = null
 
+/* the library itself could not be loaded, which is not the diagram's fault */
+class LibraryMissing extends Error {}
+
 function loadMermaid(): Promise<Mermaid> {
-  loading ??= import('mermaid').then(({ default: mermaid }) => {
+  loading ??= import('mermaid').catch(() => {
+    // After a deploy the server no longer has the file this page's build names. A newer build is
+    // looked for, and the banner offers to reload into it; the next diagram asks again
+    loading = null
+    void reportMissingFile()
+    throw new LibraryMissing()
+  }).then(({ default: mermaid }) => {
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
@@ -54,12 +64,14 @@ function loadMermaid(): Promise<Mermaid> {
 
 /* A diagram written as Mermaid source, drawn to SVG. Strict security leaves scripts and
    links out of what it draws. A source that will not parse draws nothing, rather than
-   mermaid's error graphic: the explanation beside it stands on its own. */
+   mermaid's error graphic: the explanation beside it stands on its own. When the library that
+   draws could not be loaded, a line says a diagram belongs here and could not be shown. */
 export default function Diagram({ source, label }: { source: string; label: string }) {
   // a render id has to be a valid element id, and useId's has punctuation in it
   const id = `diagram-${useId().replace(/[^a-zA-Z0-9]/g, '')}`
   const [drawn, setDrawn] = useState<{ source: string; svg: string } | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  const [missing, setMissing] = useState(false)
 
   useEffect(() => {
     let current = true
@@ -69,11 +81,16 @@ export default function Diagram({ source, label }: { source: string; label: stri
         return mermaid.render(id, source)
       })
       .then(({ svg }) => { if (current) setDrawn({ source, svg }) })
-      .catch(() => { if (current) setFailed(source) })
+      .catch(cause => {
+        if (!current) return
+        if (cause instanceof LibraryMissing) setMissing(true)
+        else setFailed(source)
+      })
     return () => { current = false }
   }, [id, source])
 
   if (failed === source) return null
+  if (missing && drawn?.source !== source) return <p className="empty">This diagram could not be loaded.</p>
   return (
     <figure className="diagram" aria-label={label}>
       {drawn?.source === source

@@ -12,6 +12,8 @@ export const GRADE_TIMEOUT_MS = 120_000
 export const AUTH_CHECK_TIMEOUT_MS = 6_000
 /* the gate asks again this long after a check that got no answer */
 export const AUTH_RETRY_MS = 5_000
+/* a sign-out the server answered with an error is sent again this long after */
+export const SIGN_OUT_RETRY_MS = 5_000
 export const PING_TIMEOUT_MS = 6_000
 /* while not online, /api/ping is asked again this long after the last try ended */
 export const PING_RETRY_MS = 5_000
