@@ -3,7 +3,7 @@ import { getUser } from '../auth'
 import { ApiFailure } from '../errors'
 import { getConnection } from './connection'
 import { userPrefix } from './reads'
-import { getStore, type Store } from './store'
+import { followStore, type Store } from './store'
 import { sendQueued } from './transport'
 
 /* Writes that wait. A change the server can take twice without harm is put in a queue kept in
@@ -18,7 +18,7 @@ export type WriteMethod = 'POST' | 'PUT' | 'DELETE'
 
 export interface QueuedWrite {
   readonly id: string
-  /* which registered kind of write this is: 'quiz-progress', and later a study answer, a mock result */
+  /* which registered kind of write this is: 'quiz-progress', 'mock-result', 'study-answer' */
   readonly kind: string
   readonly method: WriteMethod
   readonly path: string
@@ -53,6 +53,13 @@ export function without(queue: Queue, id: string): Queue {
 /* the write waiting under a replace key, which is the newest one by construction */
 export function waitingFor(queue: Queue, replaceKey: string): QueuedWrite | undefined {
   return queue.find(write => write.replaceKey === replaceKey)
+}
+
+/* how many writes of each kind the queue holds */
+export function byKind(queue: Queue): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const write of queue) counts[write.kind] = (counts[write.kind] ?? 0) + 1
+  return counts
 }
 
 /* What a response means for the write that got it. sent: done, take it off the queue. refused:
@@ -94,6 +101,8 @@ export interface OutboxState {
   writes: number
   /* answers those writes carry */
   answers: number
+  /* how many of the writes are of each kind; a kind with none waiting is absent */
+  kinds: Readonly<Record<string, number>>
   /* the last try to send stopped with writes still waiting */
   stalled: boolean
   /* sentences for writes the server refused, oldest first, until dismissed */
@@ -122,6 +131,8 @@ export interface Outbox {
   drain(): Promise<void>
   /* the write waiting under a replace key, if one is */
   waiting(replaceKey: string): Promise<QueuedWrite | undefined>
+  /* every write of one kind that is still waiting, oldest first, read from the store */
+  queued(kind: string): Promise<readonly QueuedWrite[]>
   /* read the signed-in account's queue again: after a sign-in, a sign-out, or at start */
   reload(): Promise<void>
   getState(): OutboxState
@@ -131,7 +142,7 @@ export interface Outbox {
 
 const outboxKey = (user: string) => `${userPrefix(user)}outbox`
 
-const EMPTY: OutboxState = { writes: 0, answers: 0, stalled: false, dropped: [] }
+const EMPTY: OutboxState = { writes: 0, answers: 0, kinds: {}, stalled: false, dropped: [] }
 
 export function createOutbox(deps: OutboxDeps): Outbox {
   const kinds = new Map<string, WriteKind>()
@@ -146,9 +157,9 @@ export function createOutbox(deps: OutboxDeps): Outbox {
     listeners.forEach(listener => listener())
   }
 
-  function counted(queue: Queue): Pick<OutboxState, 'writes' | 'answers'> {
+  function counted(queue: Queue): Pick<OutboxState, 'writes' | 'answers' | 'kinds'> {
     const answers = queue.reduce((sum, write) => sum + (kinds.get(write.kind)?.answers?.(write) ?? 1), 0)
-    return { writes: queue.length, answers }
+    return { writes: queue.length, answers, kinds: byKind(queue) }
   }
 
   const stored = (user: string) => deps.store.get<Queue>(outboxKey(user)).then(queue => queue ?? [])
@@ -228,6 +239,10 @@ export function createOutbox(deps: OutboxDeps): Outbox {
       const owner = deps.user()
       return owner === null ? undefined : waitingFor(await stored(owner), replaceKey)
     },
+    async queued(kind) {
+      const owner = deps.user()
+      return owner === null ? [] : (await stored(owner)).filter(write => write.kind === kind)
+    },
     async reload() {
       const owner = deps.user()
       const queue = owner === null ? [] : await stored(owner)
@@ -253,13 +268,7 @@ function acrossTabs(work: () => Promise<void>): Promise<void> {
 
 /* the app's outbox */
 export const outbox: Outbox = createOutbox({
-  store: { // the store is looked up on each use, so a test that swaps it is followed
-    get: key => getStore().get(key),
-    set: (key, value) => getStore().set(key, value),
-    update: (key, change) => getStore().update(key, change),
-    delete: key => getStore().delete(key),
-    keys: prefix => getStore().keys(prefix),
-  },
+  store: followStore,
   user: getUser,
   send: sendQueued,
   now: Date.now,

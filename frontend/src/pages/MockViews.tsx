@@ -371,7 +371,7 @@ export function MockResult({ exam, run, quiz, reviews, lectureFor, status, after
       {after && <ReadinessMeter readiness={after} label={readyAfter(after, exam.name, before)} />}
       <LectureScores scores={breakdown(marked, quiz)} lectureFor={lectureFor} />
       <MissedQuestions missed={missed} answers={marked.answers} lectureFor={lectureFor}
-        reviewOf={id => reviews.get(id)} loadReview={alreadyLoaded} blank={blank} />
+        reviewOf={id => reviews.get(id) ?? null} loadReview={alreadyLoaded} blank={blank} />
       <div className="actions">
         <button type="button" className="btn" onClick={onAgain}>New mock exam</button>
         <Link className="btn btn--ghost" to="../dashboard">Back to the dashboard</Link>
@@ -380,6 +380,6 @@ export function MockResult({ exam, run, quiz, reviews, lectureFor, status, after
   )
 }
 
-/* a mock holds every question's review from the moment it starts, so a missed question never
-   has one to fetch */
+/* A mock holds every question's review from the moment it starts, so a missed question never
+   has one to fetch. One the saved reviews do not hold cannot be had, and its row says so. */
 function alreadyLoaded() {}

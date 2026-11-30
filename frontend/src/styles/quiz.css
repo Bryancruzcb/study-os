@@ -300,6 +300,14 @@
   gap: 12px;
 }
 
+/* why a control under the question is off: it needs the server, and there is none right now */
+.quiz-needs {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-dim);
+  text-align: right;
+}
+
 /* a phone has no room beside the question, so the panel follows it */
 @media (max-width: 900px) {
   .quiz-desk {
@@ -838,6 +846,11 @@
 
   .quiz-actions .btn {
     width: 100%;
+  }
+
+  /* the stacked buttons fill the row, so the reason one is off starts where they do */
+  .quiz-needs {
+    text-align: left;
   }
 
   /* the mock exam's first row: the count without its word, the clock, the navigator, the way out */

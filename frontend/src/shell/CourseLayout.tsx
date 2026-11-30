@@ -2,12 +2,16 @@ import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom'
 import type { CourseOverview } from '../api'
 import Icon from '../icons'
+import { setOpenCourse, usePackSavedAt } from '../offline/pack'
+import { BANNER_CLOCK_MS } from '../offline/timing'
+import { packLine } from '../offline/wording'
 import { plural } from '../plural'
 import { ingestStatus, LECTURE_KINDS } from '../uploads'
 import { CourseMenu } from './CourseActions'
 import { useCourses } from './courses'
 import { useFileDrop } from './fileDrop'
 import Loading, { SkBlock, SkLine } from './Loading'
+import { useNow } from './now'
 import PhotoChoice from './PhotoChoice'
 import { useIngest, type Ingest } from './uploadState'
 
@@ -51,6 +55,20 @@ export default function CourseLayout() {
   const dragging = useFileDrop(files => {
     if (courses?.some(c => c.id === id)) upload(files)
   })
+  // Number('abc') is NaN and matches nothing, which is the not-found state we want
+  const course = courses?.find(c => c.id === id)
+  // The course on screen is the one worth saving for offline use. Its two counts go along, so a
+  // bank that changes is saved again. Saying so fetches nothing: offline/sync.ts decides when.
+  const known = course !== undefined
+  const concepts = course?.concepts ?? 0
+  const questions = course?.questions ?? 0
+  useEffect(() => {
+    if (!known) return
+    setOpenCourse({ id, concepts, questions })
+    return () => setOpenCourse(null)
+  }, [known, id, concepts, questions])
+  const packedAt = usePackSavedAt(id)
+  const now = useNow(BANNER_CLOCK_MS)
 
   if (error) {
     return (
@@ -73,8 +91,6 @@ export default function CourseLayout() {
     )
   }
 
-  // Number('abc') is NaN and matches nothing, which is the not-found state we want
-  const course = courses.find(c => c.id === Number(courseId))
   if (!course) {
     return (
       <div className="page">
@@ -132,6 +148,11 @@ export default function CourseLayout() {
       )}
       {/* a course switch is a new visit, so every page starts over instead of keeping the last course's state */}
       <Outlet key={course.id} context={{ course, refresh, slot, ingest } satisfies CourseContext} />
+      {/* one quiet line once the course is saved on this device, so "it works offline" is something
+          the student can see before they need it */}
+      {packedAt !== null && (
+        <p className="pack-note"><Icon name="circle-check" size={14} />{packLine(packedAt, now)}</p>
+      )}
       {dragging && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-card">

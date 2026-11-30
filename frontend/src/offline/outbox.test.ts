@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, vi } from 'vitest'
 import { setUser } from '../auth'
 import {
-  createOutbox, enqueued, outbox, replayOutcome, waitingFor, without,
+  byKind, createOutbox, enqueued, outbox, replayOutcome, waitingFor, without,
   type Outbox, type Queue, type QueuedWrite, type SendResult,
 } from './outbox'
 import { reportOutcome } from './connection'
@@ -38,6 +38,12 @@ describe('the queue, as calculations', () => {
     const queue: Queue = [write('a'), write('run', { replaceKey: 'quiz/1' })]
     expect(waitingFor(queue, 'quiz/1')?.id).toBe('run')
     expect(waitingFor(queue, 'quiz/9')).toBeUndefined()
+  })
+
+  test('the queue is counted by kind, and a kind with nothing waiting is absent', () => {
+    const queue: Queue = [write('a'), write('run', { kind: 'quiz-progress' }), write('b')]
+    expect(byKind(queue)).toEqual({ answer: 2, 'quiz-progress': 1 })
+    expect(byKind([])).toEqual({})
   })
 
   test.each([
@@ -89,6 +95,28 @@ describe('replay', () => {
     expect(sent()).toEqual(['/a', '/b', '/c'])
     expect(await stored()).toEqual([])
     expect(box.getState()).toMatchObject({ writes: 0, answers: 0, stalled: false })
+  })
+
+  test('the state counts the waiting writes by kind, and the writes of one kind can be read back in order', async () => {
+    send.mockResolvedValue(unreachable)
+    box.register('quiz-progress', { what: 'your quiz progress' })
+    await post('/a')
+    await box.enqueue({ kind: 'quiz-progress', method: 'PUT', path: '/quiz/1', body: {}, replaceKey: 'quiz/1' })
+    await post('/b')
+    await box.drain()
+
+    expect(box.getState().kinds).toEqual({ answer: 2, 'quiz-progress': 1 })
+    expect((await box.queued('answer')).map(w => w.path)).toEqual(['/a', '/b'])
+    expect(await box.queued('mock-result')).toEqual([])
+
+    send.mockResolvedValue(ok())
+    await box.drain()
+    expect(box.getState().kinds).toEqual({})
+    expect(await box.queued('answer')).toEqual([])
+
+    // nobody signed in has no queue to read
+    user = null
+    expect(await box.queued('answer')).toEqual([])
   })
 
   test('a queued write is stored before enqueue resolves, with the id and time the outbox gave it', async () => {

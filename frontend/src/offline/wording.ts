@@ -19,6 +19,21 @@ export function savedWhen(savedAt: number, now: number): string {
   return `today at ${hour}:${minute} ${saved.getHours() < 12 ? 'AM' : 'PM'}`
 }
 
+/* the quiet line under a course that has been saved for offline use */
+export function packLine(savedAt: number, now: number): string {
+  return `Saved for offline use ${savedWhen(savedAt, now)}.`
+}
+
+/* What signing out would lose, asked before it does: the answers that have not reached the
+   server, or, when the waiting writes carry none (a quiz that was cleared), the change itself. */
+export function unsyncedAsk(writes: number, answers: number): string | null {
+  if (writes === 0) return null
+  if (answers === 0) return 'A saved change has not synced yet. Signing out now deletes it from this device.'
+  return answers === 1
+    ? '1 answer has not synced yet. Signing out now deletes it from this device.'
+    : `${answers} answers have not synced yet. Signing out now deletes them from this device.`
+}
+
 export interface BannerFacts {
   connection: Connection
   /* answers in writes that have not reached the server */

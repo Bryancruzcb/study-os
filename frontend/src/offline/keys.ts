@@ -14,6 +14,21 @@ export const readKeys = {
   mocks: (examId: number) => `/api/exams/${examId}/mocks`,
   /* the key, model answer and explanation of every question in the course, in one answer */
   reviews: (courseId: number) => `/api/courses/${courseId}/reviews`,
+  /* today's due questions, one per topic, in asking order */
+  studyQueue: (courseId: number) => `/api/study/queue?courseId=${courseId}`,
+}
+
+/* A study answer waiting in the outbox. Its replace key names the course and the topic it
+   answers, which the server's address for an answer does not, so the saved queue can leave that
+   topic out until the server has the answer. The client id ends the key, so no answer ever
+   replaces another. */
+export const answerWrite = {
+  kind: 'study-answer',
+  key: (courseId: number, conceptId: number, clientId: string) => `answer:${courseId}:${conceptId}:${clientId}`,
+  parse(key: string | null): { courseId: number; conceptId: number; clientId: string } | null {
+    const match = /^answer:(\d+):(\d+):(.+)$/.exec(key ?? '')
+    return match ? { courseId: Number(match[1]), conceptId: Number(match[2]), clientId: match[3] } : null
+  },
 }
 
 /* A mock exam result waiting in the outbox goes by this replace key. It names the course as well

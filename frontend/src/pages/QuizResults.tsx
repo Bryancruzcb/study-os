@@ -35,8 +35,9 @@ export function MissedQuestions({ missed, answers, lectureFor, reviewOf, loadRev
   missed: readonly QuizQuestion[]
   answers: Readonly<Record<number, QuizAnswer>>
   lectureFor: LectureFor
-  /* a question's review once the page holds it */
-  reviewOf: (id: number) => QuestionReview | undefined
+  /* a question's review once the page holds it; undefined while it is still to come, and null
+     when it cannot be had: it failed to load, or it is not in what this device has saved */
+  reviewOf: (id: number) => QuestionReview | null | undefined
   /* asked for the review of a question that is opened without one */
   loadReview: (id: number) => void
   /* the questions left unanswered, which say so in place of what was picked or written */
@@ -56,20 +57,26 @@ export function MissedQuestions({ missed, answers, lectureFor, reviewOf, loadRev
   )
 }
 
-/* a missed question, closed until opened; its explanation loads the first time it opens */
+/* A missed question, closed until opened; its explanation loads the first time it opens. One
+   whose explanation cannot be had says so, and asks again when it is opened again. */
 function Missed({ question, lecture, answer, review, loadReview, blank }: {
   question: QuizQuestion
   lecture: string | null
   answer: QuizAnswer
-  review: QuestionReview | undefined
+  review: QuestionReview | null | undefined
   loadReview: (id: number) => void
   blank: boolean
 }) {
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
-    if (open && !review) loadReview(question.id)
+    if (open && review === undefined) loadReview(question.id)
   }, [open, review, question.id, loadReview])
+
+  function toggled(now: boolean) {
+    setOpen(now)
+    if (now && review === null) loadReview(question.id)
+  }
 
   const yours = blank ? 'You left this one blank.'
     : answer.picked !== null ? `You picked ${letter(answer.picked)}: ${question.options[answer.picked]}`
@@ -77,7 +84,7 @@ function Missed({ question, lecture, answer, review, loadReview, blank }: {
 
   return (
     <li>
-      <details className="answer-review" onToggle={e => setOpen(e.currentTarget.open)}>
+      <details className="answer-review" onToggle={e => toggled(e.currentTarget.open)}>
         <summary>{question.prompt}</summary>
         <div className="quiz-missed-body">
           <p className="verdict-note">{yours}</p>
@@ -86,6 +93,8 @@ function Missed({ question, lecture, answer, review, loadReview, blank }: {
               <p className="answer-key"><span>{question.type === 'MC' ? 'Right answer' : 'Model answer'}</span>{keyText(question, review)}</p>
               <Why question={question} lecture={lecture} review={review} />
             </>
+          ) : review === null ? (
+            <p className="empty">The answer and explanation for this question could not be loaded.</p>
           ) : (
             open && <p className="empty">Loading why…</p>
           )}

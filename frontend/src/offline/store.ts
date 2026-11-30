@@ -72,7 +72,7 @@ function transact<T>(db: IDBDatabase, mode: IDBTransactionMode, work: (table: ID
   })
 }
 
-export function indexedDbStore(name = DATABASE): Store {
+function indexedDbStore(name = DATABASE): Store {
   let opened: Promise<IDBDatabase> | null = null
   const db = () => (opened ??= open(name))
   return {
@@ -140,6 +140,16 @@ let active: Store | null = null
 /* the one store the app uses, chosen the first time something asks */
 export function getStore(): Store {
   return (active ??= typeof indexedDB === 'undefined' ? memoryStore() : browserStore())
+}
+
+/* The store as a long-lived object sees it: looked up on each use, so an object made when its
+   module loads (the outbox, the packer) follows a test that swaps the store. */
+export const followStore: Store = {
+  get: key => getStore().get(key),
+  set: (key, value) => getStore().set(key, value),
+  update: (key, change) => getStore().update(key, change),
+  delete: key => getStore().delete(key),
+  keys: prefix => getStore().keys(prefix),
 }
 
 /* a test starts each case on an empty store of its own */

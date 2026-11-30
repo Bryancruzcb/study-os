@@ -5,11 +5,13 @@ import { loadRun, saveRun } from '../mockRun'
 import { ApiFailure } from '../errors'
 import { getConnection, reportOutcome } from './connection'
 import { onFresh } from './fresh'
+import { readKeys } from './keys'
 import { outbox } from './outbox'
+import { packKey, packReads, setOpenCourse } from './pack'
 import { getStaleSince, read, resetStale, savedCopy } from './saved'
 import { getStore, memoryStore, setStore } from './store'
 import { forgetAccount, startSync } from './sync'
-import { OUTBOX_RETRY_MS, PING_RETRY_MS, STALE_RETRY_MS } from './timing'
+import { OUTBOX_RETRY_MS, PACK_SETTLE_MS, PING_RETRY_MS, STALE_RETRY_MS } from './timing'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -31,6 +33,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   stop()
+  setOpenCourse(null)
   setUser(null)
   await outbox.reload()
   vi.unstubAllGlobals()
@@ -207,4 +210,129 @@ test('after it is stopped, nothing follows the account or the connection', async
   setUser('bryan')
   await flush()
   expect(await getStore().keys()).toEqual(['u:ana:read:/k'])
+})
+
+describe('the course on screen is saved for offline use', () => {
+  const course = { id: 1, concepts: 39, questions: 139 }
+  const asked = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.map(([url]) => url as string).filter(url => url !== '/api/ping')
+
+  async function signedIn(fetchMock: ReturnType<typeof vi.fn>) {
+    vi.stubGlobal('fetch', fetchMock)
+    stop = startSync()
+    setUser('bryan')
+    await flush()
+  }
+
+  test('a moment after it opens, one read after another, and the course is noted as saved', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json([]))
+    await signedIn(fetchMock)
+
+    setOpenCourse(course)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS - 1)
+    expect(asked(fetchMock)).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+
+    expect(asked(fetchMock)).toEqual(packReads(1))
+    expect(await getStore().get(packKey('bryan', 1))).toMatchObject({ concepts: 39, questions: 139 })
+    expect((await savedCopy(readKeys.reviews(1)))?.value).toEqual([])
+  })
+
+  test('a course passed through within the wait is never fetched', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json([]))
+    await signedIn(fetchMock)
+
+    setOpenCourse(course)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS / 2)
+    setOpenCourse(null)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS * 2)
+
+    expect(asked(fetchMock)).toEqual([])
+  })
+
+  test('once saved, opening it again within the hour fetches nothing, and a bank that changed fetches it again', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json([]))
+    await signedIn(fetchMock)
+    setOpenCourse(course)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS)
+    await flush()
+    fetchMock.mockClear()
+
+    setOpenCourse(null)
+    setOpenCourse(course)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS)
+    await flush()
+    expect(asked(fetchMock)).toEqual([])
+
+    // a lecture was ingested: the overview's counts moved, and the course shell said so
+    setOpenCourse({ ...course, questions: 150 })
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS)
+    await flush()
+    expect(asked(fetchMock)).toEqual(packReads(1))
+  })
+
+  test('with no connection nothing is fetched, and the pack is made when the connection comes back', async () => {
+    const fetchMock = noNetwork()
+    await signedIn(fetchMock)
+    reportOutcome('unreachable')
+    setOpenCourse(course)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS)
+    await flush()
+    expect(asked(fetchMock)).toEqual([])
+
+    fetchMock.mockImplementation(async () => json([]))
+    await vi.advanceTimersByTimeAsync(PING_RETRY_MS + PACK_SETTLE_MS)
+    await flush()
+
+    expect(getConnection()).toBe('online')
+    expect(asked(fetchMock)).toEqual(packReads(1))
+  })
+
+  test('while a write is still waiting to sync it is put off, and made once the write has gone', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => (url === '/api/study/answer'
+      ? new Response(null, { status: 500 }) : json([])))
+    await signedIn(fetchMock)
+    await outbox.enqueue({ kind: 'test-answer', method: 'POST', path: '/api/study/answer', body: { n: 1 } })
+    await outbox.drain()
+    expect(outbox.getState()).toMatchObject({ writes: 1, stalled: true })
+
+    setOpenCourse(course)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS)
+    await flush()
+    expect(asked(fetchMock).filter(url => url !== '/api/study/answer')).toEqual([])
+
+    fetchMock.mockImplementation(async () => json([]))
+    await vi.advanceTimersByTimeAsync(OUTBOX_RETRY_MS + PACK_SETTLE_MS)
+    await flush()
+
+    expect(outbox.getState().writes).toBe(0)
+    expect(asked(fetchMock).filter(url => url !== '/api/study/answer')).toEqual(packReads(1))
+  })
+
+  test('signing out takes the note with the rest, so the next account starts unsaved', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json([]))
+    await signedIn(fetchMock)
+    setOpenCourse(course)
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS)
+    await flush()
+    expect(await getStore().get(packKey('bryan', 1))).toBeDefined()
+
+    setUser(null)
+    await forgetAccount('bryan')
+
+    expect(await getStore().keys()).toEqual([])
+  })
+
+  test('after sync is stopped, an open course is not fetched', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json([]))
+    await signedIn(fetchMock)
+    setOpenCourse(course)
+    stop()
+    stop = () => {}
+
+    await vi.advanceTimersByTimeAsync(PACK_SETTLE_MS * 2)
+
+    expect(asked(fetchMock)).toEqual([])
+  })
 })

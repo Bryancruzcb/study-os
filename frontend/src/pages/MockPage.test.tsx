@@ -3,7 +3,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { api, type Exam, type MockExam, type MockSaveOutcome, type QuestionReview, type QuizQuestion, type Readiness } from '../api'
 import { setUser } from '../auth'
-import { OFFLINE } from '../errors'
+import { NOT_SAVED, OFFLINE } from '../errors'
 import { CLOCK_TICK_MS } from '../mock'
 import { loadRun, mockRunKey } from '../mockRun'
 import { reportOutcome } from '../offline/connection'
@@ -239,6 +239,24 @@ describe('the setup', () => {
     expect(loadRun('bryan', 4)).toBeNull()
   })
 
+  test('a question whose key was not saved with the rest could not be marked, so it is not asked', async () => {
+    // the quiz list and the reviews were saved at different times, and the bank grew in between
+    vi.mocked(api.reviews).mockResolvedValue(reviews.filter(review => review.id !== teardown.id))
+    await start()
+    expect(screen.getByText(/1 of 2$/, { selector: '.quiz-count' })).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem(mockRunKey('bryan', 4))!).order).toEqual([9, 10])
+  })
+
+  test('with no key saved for any of its questions the exam does not start, and says the course is not saved', async () => {
+    vi.mocked(api.reviews).mockResolvedValue([])
+    await open()
+    fireEvent.click(startButton())
+    await flush()
+    expect(screen.getByRole('alert')).toHaveTextContent(NOT_SAVED)
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+    expect(loadRun('bryan', 4)).toBeNull()
+  })
+
   test('a page that fails to load shows the alert', async () => {
     vi.mocked(api.quiz).mockRejectedValue(new Error(OFFLINE))
     await open()
@@ -441,6 +459,30 @@ describe('a reload', () => {
     expect(api.reviews).toHaveBeenCalledTimes(2)
     await pass(1000)
     expect(timer()).toHaveTextContent('2:29')
+  })
+
+  test('a sitting picked up without the key to one question still ends: that question says its explanation could not be loaded', async () => {
+    const view = await open()
+    fireEvent.click(startButton())
+    await flush()
+    answerAll()
+    view.unmount()
+    // the saved reviews no longer hold the last question
+    vi.mocked(api.reviews).mockResolvedValue(reviews.filter(review => review.id !== teardown.id))
+    await open()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish exam' })[0])
+    await flush()
+    click('I got it right')
+    await flush()
+
+    const missed = within(document.querySelector<HTMLElement>('.quiz-missed')!)
+    expect(missed.getByText('You picked A: SYN')).toBeInTheDocument()
+    expect(missed.getByText('The answer and explanation for this question could not be loaded.')).toBeInTheDocument()
+    expect(missed.queryByText('Loading why…')).not.toBeInTheDocument()
+    fireEvent.click(missed.getByText(teardown.prompt))
+    await flush()
+    expect(missed.queryByText('Loading why…')).not.toBeInTheDocument()
+    expect(api.review).not.toHaveBeenCalled()
   })
 
   test('a sitting whose time ran out while the tab was shut is finished at its deadline', async () => {

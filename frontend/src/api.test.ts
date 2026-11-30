@@ -8,7 +8,7 @@ import { readKeys } from './offline/keys'
 import { outbox } from './offline/outbox'
 import { clearOtherAccounts, clearSaved, getStaleSince, resetStale, savedCopy } from './offline/saved'
 import { getStore, memoryStore, setStore } from './offline/store'
-import { READ_TIMEOUT_MS, STALE_GRACE_MS } from './offline/timing'
+import { READ_TIMEOUT_MS, STALE_GRACE_MS, WRITE_TIMEOUT_MS } from './offline/timing'
 
 function answer(body: string, status: number, type = 'application/json') {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
@@ -173,6 +173,58 @@ describe('timeouts', () => {
 
     expect(retired).toHaveBeenCalled()
     expect(graded).not.toHaveBeenCalled()
+  })
+
+  test('a pick, and a written answer the student marked, call no grader, so they give up as soon as any write', async () => {
+    vi.stubGlobal('fetch', held())
+    const picked = vi.fn()
+    const marked = vi.fn()
+    api.answer({ questionId: 1, answerIndex: 2 }).catch(picked)
+
+    await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS)
+    expect(picked).toHaveBeenCalled()
+
+    // the timeout put the app in waking, where a write is not sent at all; the server answers again
+    reportOutcome('answered')
+    api.answer({ questionId: 2, answerText: 'because', selfCorrect: true }).catch(marked)
+    await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS)
+    expect(marked).toHaveBeenCalled()
+  })
+})
+
+describe('a study answer', () => {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+  test('goes to the server with an id of its own beside what was asked to be sent', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json({ id: 1, verdict: 'CORRECT', score: 1, feedback: null, answerKey: '3' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api.answer({ questionId: 9, answerIndex: 2 })).resolves.toMatchObject({ id: 1, verdict: 'CORRECT' })
+    await api.answer({ questionId: 10, answerText: 'SYN', selfCorrect: false })
+
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse((init as RequestInit).body as string))
+    expect(bodies[0]).toEqual({ questionId: 9, answerIndex: 2, clientId: expect.stringMatching(UUID) })
+    expect(bodies[1]).toEqual({ questionId: 10, answerText: 'SYN', selfCorrect: false, clientId: expect.stringMatching(UUID) })
+    expect(bodies[1].clientId).not.toBe(bodies[0].clientId)
+  })
+
+  test('with no connection it is turned down before it is sent, and the outbox takes it instead', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    setUser('bryan')
+    reportOutcome('unreachable')
+
+    await expect(api.answer({ questionId: 9, answerIndex: 2 })).rejects.toThrow(NEEDS_CONNECTION)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const queued = await api.queueAnswer(1, 1, { questionId: 9, answerIndex: 2 })
+    expect(queued.clientId).toMatch(UUID)
+    expect((await outbox.queued('study-answer')).map(write => write.body)).toEqual([
+      { questionId: 9, answerIndex: 2, clientId: queued.clientId },
+    ])
+    setUser(null)
+    await outbox.reload()
   })
 })
 

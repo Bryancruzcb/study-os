@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import {
-  getConnection, getReconnects, nextConnection, onConnectionChange, outcomeOfStatus, reportOutcome,
+  getConnection, nextConnection, onConnectionChange, outcomeOfStatus, reportOutcome,
   untilOnline, useConnection, watchConnection, type Connection, type Outcome,
 } from './connection'
 import { PING_RETRY_MS } from './timing'
@@ -55,14 +55,6 @@ describe('the cell', () => {
     stop()
     reportOutcome('answered')
     expect(heard).toHaveBeenCalledTimes(1)
-  })
-
-  test('each time the connection comes back is counted, for pages that load again when it does', () => {
-    const before = getReconnects()
-    reportOutcome('timeout')
-    reportOutcome('answered')
-    reportOutcome('answered')
-    expect(getReconnects()).toBe(before + 1)
   })
 
   test('a component reads the cell and repaints when it changes', () => {

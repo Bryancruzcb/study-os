@@ -17,6 +17,11 @@ vi.mock('../api', () => ({
     selfGrade: vi.fn(),
     review: vi.fn(),
     lectures: vi.fn(),
+    // what the page uses when the server cannot be reached
+    studyQueue: vi.fn(),
+    reviews: vi.fn(),
+    queueAnswer: vi.fn(),
+    leaveQueue: vi.fn(),
   },
 }))
 

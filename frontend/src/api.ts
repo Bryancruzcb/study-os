@@ -1,10 +1,11 @@
 import { announceFresh } from './offline/fresh'
-import { mockWrite, readKeys } from './offline/keys'
+import { answerWrite, mockWrite, readKeys } from './offline/keys'
 import { outbox, type QueuedWrite } from './offline/outbox'
-import { dropCopy, read, saveCopy } from './offline/saved'
+import { changeCopy, dropCopy, read, saveCopy, savedCopy } from './offline/saved'
 import { AUTH_CHECK_TIMEOUT_MS, GRADE_TIMEOUT_MS } from './offline/timing'
 import { failure, readJson, request, requireOnline } from './offline/transport'
-import { ApiFailure } from './errors'
+import { ApiFailure, EMPTY_ANSWER, cannotReach } from './errors'
+import { carriesAnswer, needsGrader, withoutTopics, type AnswerOutcome } from './study'
 
 export interface Course { id: number; name: string; term: string }
 export interface CourseOverview {
@@ -73,6 +74,15 @@ export interface QuestionReview {
   optionExplanations: string[]
   diagram: string | null
 }
+/* A study answer as the server takes it: the option picked, or the text written. selfCorrect is
+   the student's own mark of a written answer, sent when the page showed the model answer and
+   marked it without the server; with it the server records the mark and calls no grader. */
+export interface StudyAnswer { questionId: number; answerIndex?: number; answerText?: string; selfCorrect?: boolean }
+/* today's due questions on the server's date, one per due topic, in the order they are asked */
+export interface StudyQueue { day: string; questions: StudyQuestion[] }
+/* a study answer that is kept in this browser's outbox: the id it will reach the server under,
+   and `settled`, which resolves when the server has answered for it and never rejects */
+export interface AnswerQueued { clientId: string; settled: Promise<AnswerOutcome> }
 export interface Attempt { id: number; verdict: 'CORRECT' | 'INCORRECT' | 'PENDING'; score: number | null; feedback: string | null }
 export interface AnsweredAttempt extends Attempt { answerKey: string | null }
 export interface ConceptStats { conceptId: number; name: string; lecture: string | null; lectureTitle?: string | null; sourcePages: string | null; streak: number; attempts: number; correct: number; dueDate: string; neverAttempted: boolean }
@@ -200,16 +210,28 @@ async function queueQuizProgress(courseId: number, run: QuizRun | null): Promise
   await outbox.enqueue({ kind: QUIZ_PROGRESS, method: run ? 'PUT' : 'DELETE', path: url, body: run, replaceKey: url })
 }
 
+/* The pages waiting to hear how a queued write ended, each under an id of its write. A page that
+   is gone by the time the server answers was told nothing, and nothing is kept for it. */
+function settlers<T>() {
+  const waiting = new Map<string, (outcome: T) => void>()
+  return {
+    wait: (id: string) => new Promise<T>(resolve => { waiting.set(id, resolve) }),
+    forget: (id: string) => { waiting.delete(id) },
+    settle(id: string | undefined, outcome: T): void {
+      if (id === undefined) return
+      waiting.get(id)?.(outcome)
+      waiting.delete(id)
+    },
+  }
+}
+
 /* A mock exam result waits the same way. It is a PUT under an id the browser chose, so sending it
    twice saves it once. A page that is still open when the server answers hears how it ended. */
 const MOCK_RESULT = 'mock-result'
-const settling = new Map<string, (outcome: MockSaveOutcome) => void>()
+const mockSettling = settlers<MockSaveOutcome>()
 
 function settle(queued: QueuedWrite, outcome: MockSaveOutcome): void {
-  const mockId = mockWrite.parse(queued.replaceKey)?.mockId
-  if (mockId === undefined) return
-  settling.get(mockId)?.(outcome)
-  settling.delete(mockId)
+  mockSettling.settle(mockWrite.parse(queued.replaceKey)?.mockId, outcome)
 }
 
 /* asks the server again for a saved read, keeps the answer and tells the pages showing it; null
@@ -242,6 +264,52 @@ outbox.register(MOCK_RESULT, {
   answers: queued => (queued.body as MockInput).answers.length,
   onSent: (queued, body) => { void mockSent(queued, body as MockExam | null) },
   onDropped: (queued, sentence) => settle(queued, { saved: false, reason: sentence }),
+})
+
+/* A study answer goes to the server under an id this browser gives it, and the server keeps one
+   attempt per id. So an answer can be sent again without being recorded twice: after a POST that
+   got no answer, and when it then waits in the outbox. The id is made the first time an answer
+   is sent, and forgotten once the server has answered for it or the outbox holds it. */
+const answerIds = new Map<string, string>()
+// the same pick or the same text to the same question is the same answer; the mark added to a
+// written answer afterwards does not make it another one
+const sameAnswer = (answer: StudyAnswer) => JSON.stringify([answer.questionId, answer.answerIndex ?? null, answer.answerText ?? null])
+
+function clientIdFor(answer: StudyAnswer): string {
+  const key = sameAnswer(answer)
+  const id = answerIds.get(key) ?? crypto.randomUUID()
+  answerIds.set(key, id)
+  return id
+}
+
+function refuseEmpty(answer: StudyAnswer): void {
+  if (!carriesAnswer(answer)) throw new ApiFailure('refused', EMPTY_ANSWER, 400)
+}
+
+/* Takes a topic the server has an answer for out of the saved queue, so the queue is still true
+   the next time there is no connection. It never fails the answer it follows. */
+function leaveQueue(courseId: number, conceptId: number): Promise<void> {
+  return changeCopy<StudyQueue>(readKeys.studyQueue(courseId), queue => withoutTopics(queue, new Set([conceptId])))
+    .catch(cause => console.debug('could not update the saved study queue', cause))
+}
+
+const answerSettling = settlers<AnswerOutcome>()
+
+/* the server took a queued answer: its topic leaves the saved queue before the page is told, so
+   a page that asks for the next saved question straight away is not handed the same topic */
+async function answerSent(queued: QueuedWrite, attempt: AnsweredAttempt | null): Promise<void> {
+  const where = answerWrite.parse(queued.replaceKey)
+  if (where === null) return
+  // an answer still waiting for a grade has not moved its topic's review date
+  if (attempt?.verdict !== 'PENDING') await leaveQueue(where.courseId, where.conceptId)
+  answerSettling.settle(where.clientId, { sent: true, attempt })
+}
+
+outbox.register(answerWrite.kind, {
+  what: 'an answer',
+  onSent: (queued, body) => { void answerSent(queued, body as AnsweredAttempt | null) },
+  onDropped: (queued, sentence) =>
+    answerSettling.settle(answerWrite.parse(queued.replaceKey)?.clientId, { sent: false, reason: sentence }),
 })
 
 export const api = {
@@ -293,8 +361,54 @@ export const api = {
     if (!res.ok) throw await failure(res, '/api/study/next')
     return readJson<StudyQuestion>(res, '/api/study/next')
   },
-  answer: (body: { questionId: number; answerIndex?: number; answerText?: string }) =>
-    post<AnsweredAttempt>('/api/study/answer', body, GRADE_TIMEOUT_MS),
+  /* Today's due questions as this browser last saved them, without asking the server; null when
+     the course was never saved. A topic whose answer still waits in the outbox is left out: the
+     server would list it again, but the student has answered it. */
+  studyQueue: async (courseId: number): Promise<StudyQueue | null> => {
+    const copy = await savedCopy<StudyQueue>(readKeys.studyQueue(courseId))
+    if (copy === undefined) return null
+    const answered = (await outbox.queued(answerWrite.kind))
+      .flatMap(queued => answerWrite.parse(queued.replaceKey) ?? [])
+      .filter(where => where.courseId === courseId)
+    return withoutTopics(copy.value, new Set(answered.map(where => where.conceptId)))
+  },
+  /* An answer the server marks now. It waits as long as a model call takes only when a grader
+     has to read it; a pick, or a written answer the student marked, is an ordinary write. */
+  answer: async (body: StudyAnswer): Promise<AnsweredAttempt> => {
+    refuseEmpty(body)
+    const clientId = clientIdFor(body)
+    try {
+      const attempt = await post<AnsweredAttempt>('/api/study/answer', { ...body, clientId }, needsGrader(body) ? GRADE_TIMEOUT_MS : undefined)
+      answerIds.delete(sameAnswer(body))
+      return attempt
+    } catch (e) {
+      // a refusal recorded nothing, so the same answer given again is a new one. Anything else
+      // may have been recorded without the page hearing, so it keeps its id for the retry
+      if (!cannotReach(e)) answerIds.delete(sameAnswer(body))
+      throw e
+    }
+  },
+  /* An answer the page marked itself, for a topic of this course, kept in the outbox until the
+     server can take it. Resolves once it is safe in this browser. An answer whose POST got no
+     answer goes in under the id that POST carried. */
+  queueAnswer: async (courseId: number, conceptId: number, body: StudyAnswer): Promise<AnswerQueued> => {
+    refuseEmpty(body)
+    const clientId = clientIdFor(body)
+    const settled = answerSettling.wait(clientId)
+    try {
+      await outbox.enqueue({
+        kind: answerWrite.kind, method: 'POST', path: '/api/study/answer', body: { ...body, clientId },
+        replaceKey: answerWrite.key(courseId, conceptId, clientId),
+      })
+    } catch (e) {
+      answerSettling.forget(clientId)
+      throw e
+    }
+    answerIds.delete(sameAnswer(body))
+    return { clientId, settled }
+  },
+  /* after an answer the server marked itself: the saved queue lets its topic go too */
+  leaveQueue,
   override: (attemptId: number) => post<Attempt>(`/api/study/attempts/${attemptId}/override`, {}),
   selfGrade: (attemptId: number, correct: boolean) => post<Attempt>(`/api/study/attempts/${attemptId}/self-grade`, { correct }),
   quiz: (courseId: number) => cached<QuizQuestion[]>(readKeys.quiz(courseId)),
@@ -328,14 +442,14 @@ export const api = {
      can be reached and later when it cannot. mockId is a UUID the page chose when the exam
      started, so the same result sent twice is saved once. */
   saveMock: async (courseId: number, examId: number, mockId: string, body: MockInput): Promise<MockSaving> => {
-    const settled = new Promise<MockSaveOutcome>(resolve => { settling.set(mockId, resolve) })
+    const settled = mockSettling.wait(mockId)
     try {
       await outbox.enqueue({
         kind: MOCK_RESULT, method: 'PUT', path: `${readKeys.mocks(examId)}/${mockId}`, body,
         replaceKey: mockWrite.key(courseId, examId, mockId),
       })
     } catch (e) {
-      settling.delete(mockId)
+      mockSettling.forget(mockId)
       throw e
     }
     return { settled }

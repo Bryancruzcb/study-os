@@ -14,8 +14,8 @@ export const MINUTES_PER_QUESTION = 1.5
 export const MAX_QUESTIONS = 200
 export const MAX_MINUTES = 600
 /* the clock is read out when this much time is left, and at no other moment */
-export const FIVE_MINUTES_MS = 5 * 60_000
-export const ONE_MINUTE_MS = 60_000
+const FIVE_MINUTES_MS = 5 * 60_000
+const ONE_MINUTE_MS = 60_000
 /* how often the page reads the time while an exam is being sat; the clock shows whole seconds,
    so twice a second keeps it from skipping one */
 export const CLOCK_TICK_MS = 500
