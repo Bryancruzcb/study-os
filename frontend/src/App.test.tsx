@@ -25,6 +25,12 @@ vi.mock('./api', () => ({
     saveQuizProgress: vi.fn().mockImplementation(async (_id, run) => run),
     clearQuizProgress: vi.fn().mockResolvedValue(undefined),
     exams: vi.fn().mockResolvedValue([]),
+    // the dashboard and the mock exam read these
+    dashboard: vi.fn().mockResolvedValue({ dueToday: 0, concepts: [] }),
+    readiness: vi.fn().mockResolvedValue([]),
+    mocks: vi.fn().mockResolvedValue([]),
+    reviews: vi.fn().mockResolvedValue([]),
+    saveMock: vi.fn(),
     createCourse: vi.fn(),
   },
 }))
@@ -100,6 +106,26 @@ test('study and quiz are one Practice tab, and the switch moves between them', a
   await waitFor(() => expect(window.location.pathname).toBe('/courses/2/study'))
   expect(within(modes).getByRole('link', { name: 'Study' })).toHaveClass('is-current')
   expect(practice).toHaveAttribute('href', '/courses/2/study')
+})
+
+test('a mock exam is the third Practice mode, at its own address, and Practice stays on it', async () => {
+  window.history.pushState({}, '', '/courses/2/study')
+  render(<App />)
+  const modes = await screen.findByRole('navigation', { name: 'Practice mode' })
+  expect(within(modes).getAllByRole('link').map(link => link.textContent)).toEqual(['Study', 'Quiz', 'Mock exam'])
+
+  await userEvent.click(within(modes).getByRole('link', { name: 'Mock exam' }))
+  await waitFor(() => expect(window.location.pathname).toBe('/courses/2/mock'))
+  expect(await screen.findByRole('heading', { level: 2, name: 'Mock exam' })).toBeInTheDocument()
+  expect(within(modes).getByRole('link', { name: 'Mock exam' })).toHaveClass('is-current')
+  expect(screen.getByText('Sit what an exam covers against the clock, with no feedback until the end.')).toBeInTheDocument()
+  const practice = within(screen.getByRole('navigation', { name: 'Course' })).getByRole('link', { name: 'Practice' })
+  expect(practice).toHaveAttribute('aria-current', 'page')
+  expect(practice).toHaveAttribute('href', '/courses/2/mock')
+
+  // with no exam in the course, the way on is the dashboard, where one is added
+  await userEvent.click(await screen.findByRole('link', { name: 'Add an exam' }))
+  await waitFor(() => expect(window.location.pathname).toBe('/courses/2/dashboard'))
 })
 
 test('the old evaluation page is gone, so its address lands on the course grid', async () => {

@@ -1,6 +1,34 @@
-import type { QuizQuestion, QuizAnswer, QuizRun } from './api'
+import type { QuestionReview, QuizQuestion, QuizAnswer, QuizRun } from './api'
+import { lectureNames } from './lectures'
+import { letter } from './letter'
 
 export type { QuizAnswer, QuizRun }
+
+/* a lecture as a quiz or a mock exam lists it: its name and how many questions it holds */
+export interface QuizLecture {
+  id: number
+  name: string
+  questions: number
+}
+
+/* the lectures a set of questions comes from, in the order the questions first reach each */
+export function quizLectures(questions: readonly QuizQuestion[], courseName: string): QuizLecture[] {
+  const names = lectureNames(questions, courseName)
+  const lectures = new Map<number, QuizLecture>()
+  for (const q of questions) {
+    const name = (q.lecture && names.get(q.lecture)) || `Lecture ${q.lectureId}`
+    const lecture = lectures.get(q.lectureId) ?? { id: q.lectureId, name, questions: 0 }
+    lectures.set(q.lectureId, { ...lecture, questions: lecture.questions + 1 })
+  }
+  return [...lectures.values()]
+}
+
+/* the right answer in words: the keyed option with its letter, or the model answer */
+export function keyText(question: QuizQuestion, review: QuestionReview): string {
+  if (question.type === 'SHORT_ANSWER') return review.modelAnswer ?? 'No model answer.'
+  const i = review.correctIndex
+  return i != null && question.options[i] != null ? `${letter(i)}: ${question.options[i]}` : 'No answer key.'
+}
 
 export function shuffle<T>(items: readonly T[], random: () => number = Math.random): T[] {
   const out = [...items]
@@ -36,8 +64,9 @@ export function buildQuiz(
   return shuffle(picked, random)
 }
 
-/* the questions still on the run, in asking order: ones retired since it began drop out */
-export function asked(run: QuizRun, questions: ReadonlyMap<number, QuizQuestion>): QuizQuestion[] {
+/* the questions still on the run, in asking order: ones retired since it began drop out. A mock
+   exam's run lists its questions the same way, so only the order is asked of it */
+export function asked(run: { order: readonly number[] }, questions: ReadonlyMap<number, QuizQuestion>): QuizQuestion[] {
   return run.order.flatMap(id => questions.get(id) ?? [])
 }
 

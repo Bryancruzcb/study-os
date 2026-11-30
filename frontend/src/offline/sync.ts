@@ -1,4 +1,5 @@
 import { getUser, onAuthChange } from '../auth'
+import { clearOtherRuns, clearRuns } from '../mockRun'
 import { getConnection, onConnectionChange, watchConnection } from './connection'
 import { outbox } from './outbox'
 import { clearOtherAccounts, clearSaved, getStaleSince, onStaleChange, refreshStale, resetStale } from './saved'
@@ -27,6 +28,8 @@ export function startSync(): () => void {
     // what the last account had on screen is not this one's
     resetStale()
     const user = getUser()
+    // a mock exam another account left in progress goes with the rest of its saved data
+    if (user !== null) clearOtherRuns(user)
     const cleared = user === null ? Promise.resolve() : clearOtherAccounts(user)
     void cleared.catch(() => undefined).then(() => outbox.reload()).then(send)
   }
@@ -68,9 +71,11 @@ export function startSync(): () => void {
   }
 }
 
-/* Sign out of this browser: the account's saved reads and its waiting writes go with it. Call it
-   with the name before the page forgets who was signed in. A session the server ended (a 401)
-   does not come through here, so that account's data is still there when it signs back in. */
+/* Sign out of this browser: the account's saved reads, its waiting writes and any mock exam it
+   left in progress go with it. Call it with the name before the page forgets who was signed in.
+   A session the server ended (a 401) does not come through here, so that account's data is still
+   there when it signs back in. */
 export function forgetAccount(user: string): Promise<void> {
+  clearRuns(user)
   return clearSaved(user).catch(cause => console.debug('could not clear saved data', cause))
 }

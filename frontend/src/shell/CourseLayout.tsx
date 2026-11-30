@@ -86,10 +86,10 @@ export default function CourseLayout() {
 
   // the bank draws its own progress and failures beside the upload control
   const onBank = pathname.startsWith(`/courses/${course.id}/bank`)
-  // Study and Quiz are the two modes of one Practice tab, which is current in either; a click
-  // on it while practising stays in the open mode instead of switching it
-  const inQuiz = pathname.startsWith(`/courses/${course.id}/quiz`)
-  const practising = inQuiz || pathname.startsWith(`/courses/${course.id}/study`)
+  // Study, Quiz and Mock exam are the modes of one Practice tab, which is current in any of
+  // them; a click on it while practising stays in the open mode instead of switching it
+  const mode = (['quiz', 'mock', 'study'] as const).find(m => pathname.startsWith(`/courses/${course.id}/${m}`))
+  const practising = mode !== undefined
 
   return (
     <div className="page">
@@ -108,7 +108,7 @@ export default function CourseLayout() {
           <p className="course-meta">{course.archived && 'Archived · '}{course.term} · {plural(course.concepts, 'concept')} · {plural(course.questions, 'question')}</p>
         </div>
         <nav className="tabs" aria-label="Course">
-          <Link to={inQuiz ? 'quiz' : 'study'} className={tab({ isActive: practising })}
+          <Link to={mode ?? 'study'} className={tab({ isActive: practising })}
             aria-current={practising ? 'page' : undefined}>Practice</Link>
           {/* the bank's index redirects to its first concept, so a push from inside the bank
               would leave a second entry with the same URL and one dead Back: replace instead */}

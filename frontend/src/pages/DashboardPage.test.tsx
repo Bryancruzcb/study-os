@@ -2,9 +2,10 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { SERVER_PROBLEM } from '../errors'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
-import { api, type ConceptStats } from '../api'
+import { api, type ConceptStats, type Exam, type Readiness } from '../api'
 import { announceFresh } from '../offline/fresh'
 import { readKeys } from '../offline/keys'
+import { READY_FAILED } from '../readiness'
 import { renderInCourse } from '../test/render'
 import DashboardPage from './DashboardPage'
 
@@ -17,6 +18,7 @@ vi.mock('../api', () => ({
     dashboard: vi.fn(),
     exams: vi.fn().mockResolvedValue([]),
     lectures: vi.fn().mockResolvedValue([]),
+    readiness: vi.fn().mockResolvedValue([]),
     upload: vi.fn(),
     material: vi.fn(),
   },
@@ -53,6 +55,9 @@ const concepts = [
 
 beforeEach(() => {
   vi.mocked(api.dashboard).mockResolvedValue({ dueToday: 2, concepts })
+  // no exam ahead unless a test puts one there
+  vi.mocked(api.exams).mockResolvedValue([])
+  vi.mocked(api.readiness).mockResolvedValue([])
 })
 
 const figure = (label: string) => screen.getByText(label).closest('li')!
@@ -260,4 +265,147 @@ test('fresher exams and lectures repaint the plan the same way', async () => {
   ]))
 
   expect(await screen.findByText('Midterm 2')).toBeInTheDocument()
+})
+
+/* ---- readiness: how ready the student is for each exam ahead ---- */
+
+const plan = { daysLeft: 14, reviewDays: 3, lastNewDay: '2099-04-27', topics: 4, topicsLeft: 1, newToday: 2, reviewsToday: 5 }
+const midterm: Exam = { id: 4, name: 'Midterm', date: '2099-05-01', lectureIds: [11, 12], status: 'upcoming', plan }
+const final: Exam = { id: 5, name: 'Final', date: '2099-06-01', lectureIds: [11, 12, 13], status: 'upcoming', plan }
+const old: Exam = { id: 3, name: 'Quiz 1', date: '2026-01-10', lectureIds: [11], status: 'past', plan: null }
+
+const ready = (over: Partial<Readiness> = {}): Readiness => ({
+  examId: 4, percent: 68, topics: 40, secure: 22, shaky: 10, weak: 5, notStarted: 3,
+  weakest: [
+    { conceptId: 8, name: 'Congestion', lectureId: 12, lecture: 'Lecture 4.pdf', lectureTitle: null, sourcePages: '12', standing: 'WEAK', attempts: 4, correct: 1 },
+    { conceptId: 5, name: 'TCP', lectureId: 11, lecture: 'Lecture 3.pdf', lectureTitle: null, sourcePages: '3,4', standing: 'SHAKY', attempts: 3, correct: 2 },
+  ],
+  mocks: 0, lastMock: null, ...over,
+})
+
+const readySection = () => screen.findByRole('region', { name: 'How ready you are for Midterm' })
+
+test('with an exam ahead, the plan says how ready the student is for it, as a figure and as counts in words', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockResolvedValue([ready()])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  const section = within(await readySection())
+  expect(await section.findByText('68%')).toBeInTheDocument()
+  expect(section.getByText('ready')).toBeInTheDocument()
+  // the bar is drawn for the eye only; the same four counts are a list anyone can read
+  const counts = within(section.getByRole('list', { name: 'How its topics stand' })).getAllByRole('listitem')
+  expect(counts.map(li => li.textContent)).toEqual(['22 secure', '10 shaky', '5 weak', '3 not started'])
+  expect(document.querySelector('.ready-bar')).toHaveAttribute('aria-hidden', 'true')
+  expect(document.querySelectorAll('.ready-bar > span')).toHaveLength(4)
+  expect(api.readiness).toHaveBeenCalledWith(1)
+})
+
+test('one disclosure says how the figure is worked out', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockResolvedValue([ready()])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  const how = await screen.findByText('How this is worked out')
+  expect(how.closest('details')).toHaveTextContent(/secure once your last two answers on it were right/)
+  expect(screen.getAllByText('How this is worked out')).toHaveLength(1)
+})
+
+test('the plan leads into a mock exam for that exam, and says how the last one went', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockResolvedValue([ready({
+    mocks: 2, lastMock: { id: 'a', finishedAt: '2026-11-20T12:00:00Z', correct: 14, total: 20, percent: 70 },
+  })])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  const section = within(await readySection())
+  expect(await section.findByText('The last of 2 mock exams: 14 of 20 right (70%) on Fri, Nov 20.')).toBeInTheDocument()
+  expect(section.getByRole('link', { name: 'Take a mock exam' })).toHaveAttribute('href', '/courses/1/mock?exam=4')
+  // studying is still the one green button
+  expect(document.querySelectorAll('.btn:not(.btn--secondary):not(.btn--ghost):not(.btn--danger)')).toHaveLength(1)
+})
+
+test('the card beside the plan lists that exam\'s weakest topics, and says whose they are', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockResolvedValue([ready()])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  const focus = await section('Work on these next for Midterm')
+  const links = within(focus).getAllByRole('link')
+  expect(links.map(a => a.textContent)).toEqual(['Congestion', 'TCP'])
+  expect(links[0]).toHaveAttribute('href', '/courses/1/bank/8')
+  // each with its lecture, by the name the path gives it, and its slides
+  expect(within(focus).getByText('Routing and Congestion · slide 12')).toBeInTheDocument()
+  expect(within(focus).getByText('TCP and UDP · slides 3, 4')).toBeInTheDocument()
+  // and where it stands, in words
+  expect(within(focus).getByText('weak · 1 of 4 right')).toBeInTheDocument()
+  expect(within(focus).getByText('shaky · 2 of 3 right')).toBeInTheDocument()
+  expect(within(focus).getByText('13 more topics to work on for this exam.')).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'Work on these next' })).not.toBeInTheDocument()
+})
+
+test('an exam with nothing weak or shaky says so in its card', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockResolvedValue([ready({ secure: 37, shaky: 0, weak: 0, percent: 93, weakest: [] })])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  const focus = await section('Work on these next for Midterm')
+  expect(within(focus).getByText('Nothing weak or shaky: every topic you have started for this exam is secure.')).toBeInTheDocument()
+})
+
+test('every other exam ahead says how ready on its own line, and a past exam has no figure', async () => {
+  vi.mocked(api.exams).mockResolvedValue([old, midterm, final])
+  vi.mocked(api.readiness).mockResolvedValue([ready(), ready({ examId: 5, percent: 41 })])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  await readySection()
+  expect((await screen.findByText('Final')).closest('li')).toHaveTextContent('41% ready')
+  expect(screen.getByText('Quiz 1').closest('li')).not.toHaveTextContent(/ready/)
+  // the nearest exam's figure is the big one, not a second line
+  expect(screen.queryByText('68% ready')).not.toBeInTheDocument()
+})
+
+test('with no exam ahead there is no readiness to show, and the card stays course-wide', async () => {
+  vi.mocked(api.exams).mockResolvedValue([old])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  expect(await screen.findByRole('heading', { name: 'Work on these next' })).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Take a mock exam' })).not.toBeInTheDocument()
+  expect(document.querySelector('.ready')).not.toBeInTheDocument()
+})
+
+test('while readiness loads its place holds a skeleton of the figure, and the rest of the page is already there', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockReturnValue(new Promise(() => {}))
+  renderInCourse(<DashboardPage />, 'dashboard')
+  const waiting = await readySection()
+  expect(waiting.querySelector('.ready[aria-busy="true"]')).toHaveTextContent('Loading how ready you are…')
+  expect(waiting.querySelectorAll('.ready .skeleton')).toHaveLength(3)
+  expect(await path()).toBeInTheDocument()
+  expect(figure('due today')).toHaveTextContent('7')
+  // the card waits too, so it never opens course-wide and then changes
+  expect(screen.queryByRole('heading', { name: /^Work on these next/ })).not.toBeInTheDocument()
+  expect(document.querySelector('.focus-panel[aria-hidden="true"]')).toBeInTheDocument()
+})
+
+test('a readiness that fails costs only its own figure: the plan, the numbers, the card and the path all stand', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockRejectedValue(new Error(SERVER_PROBLEM))
+  renderInCourse(<DashboardPage />, 'dashboard')
+  expect(within(await readySection()).getByText(READY_FAILED)).toBeInTheDocument()
+  expect(await path()).toBeInTheDocument()
+  expect(figure('to work on')).toHaveTextContent('2')
+  expect(screen.getByRole('heading', { name: 'Today: 2 new topics and 5 reviews.' })).toBeInTheDocument()
+  // the card falls back to the course's own weakest concepts
+  const focus = await section('Work on these next')
+  expect(within(focus).getAllByRole('link').map(a => a.textContent)).toEqual(['Congestion', 'Routing'])
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Take a mock exam' })).toBeInTheDocument()
+})
+
+test('a fresher readiness, such as after a mock exam syncs, repaints the figure without a reload', async () => {
+  vi.mocked(api.exams).mockResolvedValue([midterm])
+  vi.mocked(api.readiness).mockResolvedValue([ready()])
+  renderInCourse(<DashboardPage />, 'dashboard')
+  await within(await readySection()).findByText('68%')
+  const loads = vi.mocked(api.readiness).mock.calls.length
+
+  act(() => announceFresh(readKeys.readiness(1), [ready({ percent: 72, secure: 24, shaky: 9, weak: 4 })]))
+
+  expect(within(await readySection()).getByText('72%')).toBeInTheDocument()
+  expect(screen.getByText('24 secure')).toBeInTheDocument()
+  expect(vi.mocked(api.readiness).mock.calls.length).toBe(loads)
 })

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, vi } from 'vitest'
 import { setUser } from '../auth'
+import { newRun } from '../mock'
+import { loadRun, saveRun } from '../mockRun'
 import { ApiFailure } from '../errors'
 import { getConnection, reportOutcome } from './connection'
 import { onFresh } from './fresh'
@@ -80,6 +82,26 @@ async function leaveOneWriteWaiting() {
   await outbox.drain()
   setUser(null)
 }
+
+test('a mock exam left in progress goes the same way: with its account on sign-out, and when another signs in', async () => {
+  localStorage.clear()
+  saveRun('bryan', newRun('a', 4, [1, 2], 30, 1_000))
+  saveRun('ana', newRun('b', 4, [1, 2], 30, 1_000))
+  stop = startSync()
+
+  setUser('bryan')
+  await flush()
+  expect(loadRun('ana', 4)).toBeNull()
+  expect(loadRun('bryan', 4)).not.toBeNull()
+
+  // a session the server ended keeps the sitting for the next sign-in
+  setUser(null)
+  await flush()
+  expect(loadRun('bryan', 4)).not.toBeNull()
+
+  await forgetAccount('bryan')
+  expect(loadRun('bryan', 4)).toBeNull()
+})
 
 test("an account's waiting writes are loaded and sent when it signs in", async () => {
   await leaveOneWriteWaiting()

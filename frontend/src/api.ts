@@ -1,5 +1,6 @@
-import { readKeys } from './offline/keys'
-import { outbox } from './offline/outbox'
+import { announceFresh } from './offline/fresh'
+import { mockWrite, readKeys } from './offline/keys'
+import { outbox, type QueuedWrite } from './offline/outbox'
 import { dropCopy, read, saveCopy } from './offline/saved'
 import { AUTH_CHECK_TIMEOUT_MS, GRADE_TIMEOUT_MS } from './offline/timing'
 import { failure, readJson, request, requireOnline } from './offline/transport'
@@ -83,6 +84,40 @@ export interface Lecture { id: number; filename: string; lectureTitle: string | 
 export interface ExamPlan { daysLeft: number; reviewDays: number; lastNewDay: string; topics: number; topicsLeft: number; newToday: number; reviewsToday: number }
 export interface Exam { id: number; name: string; date: string; lectureIds: number[]; status: 'upcoming' | 'today' | 'past'; plan: ExamPlan | null }
 export interface ExamInput { name: string; date: string; lectureIds: number[] }
+/* a topic an exam's readiness lists to work on: weak when its last answer was wrong, shaky after
+   one right answer. attempts and correct count study answers and mock exam answers together */
+export interface WeakTopic { conceptId: number; name: string; lectureId: number; lecture: string; lectureTitle: string | null; sourcePages: string | null; standing: 'WEAK' | 'SHAKY'; attempts: number; correct: number }
+export interface LastMock { id: string; finishedAt: string; correct: number; total: number; percent: number }
+/* How ready the student is for one exam that is today or later. topics is the sum of the four
+   standings, and percent counts a secure topic whole and a shaky one as half. */
+export interface Readiness {
+  examId: number
+  percent: number
+  topics: number
+  secure: number
+  shaky: number
+  weak: number
+  notStarted: number
+  /* at most five, weakest first */
+  weakest: WeakTopic[]
+  mocks: number
+  lastMock: LastMock | null
+}
+/* one answer of a mock exam as it is saved: the option picked or the text written, and for a
+   written answer the student's own mark. The server marks multiple choice itself. */
+export interface MockAnswerInput { questionId: number; picked: number | null; text: string | null; correct: boolean | null }
+/* a finished mock exam, answers in exam order; the times are ISO instants */
+export interface MockInput { startedAt: string; finishedAt: string; minutes: number; answers: MockAnswerInput[] }
+/* a mock exam as the server keeps it; minutes is the time limit, not the time used */
+export interface MockExam { id: string; examId: number; startedAt: string; finishedAt: string; minutes: number; total: number; correct: number; percent: number }
+/* How saving a mock exam ended. saved: the server has it, with the exam's readiness read again
+   afterwards (null when that read failed). Not saved: the server refused it, and why. */
+export type MockSaveOutcome =
+  | { saved: true; mock: MockExam | null; readiness: Readiness[] | null }
+  | { saved: false; reason: string }
+/* a mock exam that is kept in this browser; `settled` resolves when the server has answered for
+   it, which is at once online and after the connection returns offline. It never rejects. */
+export interface MockSaving { settled: Promise<MockSaveOutcome> }
 
 /* A read asks the server and waits READ_TIMEOUT_MS at most. */
 async function get<T>(url: string, timeoutMs?: number | null): Promise<T> {
@@ -165,6 +200,50 @@ async function queueQuizProgress(courseId: number, run: QuizRun | null): Promise
   await outbox.enqueue({ kind: QUIZ_PROGRESS, method: run ? 'PUT' : 'DELETE', path: url, body: run, replaceKey: url })
 }
 
+/* A mock exam result waits the same way. It is a PUT under an id the browser chose, so sending it
+   twice saves it once. A page that is still open when the server answers hears how it ended. */
+const MOCK_RESULT = 'mock-result'
+const settling = new Map<string, (outcome: MockSaveOutcome) => void>()
+
+function settle(queued: QueuedWrite, outcome: MockSaveOutcome): void {
+  const mockId = mockWrite.parse(queued.replaceKey)?.mockId
+  if (mockId === undefined) return
+  settling.get(mockId)?.(outcome)
+  settling.delete(mockId)
+}
+
+/* asks the server again for a saved read, keeps the answer and tells the pages showing it; null
+   when the server could not be asked, which leaves the saved copy as it was */
+async function readAgain<T>(url: string): Promise<T | null> {
+  try {
+    const value = await get<T>(url)
+    await saveCopy(url, value)
+    announceFresh(url, value)
+    return value
+  } catch (cause) {
+    console.debug(`could not read ${url} again`, cause)
+    return null
+  }
+}
+
+/* a saved mock moves the exam's readiness and its list of mocks, so both are read again */
+async function mockSent(queued: QueuedWrite, mock: MockExam | null): Promise<void> {
+  const where = mockWrite.parse(queued.replaceKey)
+  if (where === null) return
+  const [readiness] = await Promise.all([
+    readAgain<Readiness[]>(readKeys.readiness(where.courseId)),
+    readAgain<MockExam[]>(readKeys.mocks(where.examId)),
+  ])
+  settle(queued, { saved: true, mock, readiness })
+}
+
+outbox.register(MOCK_RESULT, {
+  what: 'a mock exam',
+  answers: queued => (queued.body as MockInput).answers.length,
+  onSent: (queued, body) => { void mockSent(queued, body as MockExam | null) },
+  onDropped: (queued, sentence) => settle(queued, { saved: false, reason: sentence }),
+})
+
 export const api = {
   auth: {
     config: () => get<{ inviteRequired: boolean }>('/api/auth/config'),
@@ -240,6 +319,27 @@ export const api = {
   },
   clearQuizProgress: (courseId: number) => queueQuizProgress(courseId, null),
   review: (questionId: number) => get<QuestionReview>(`/api/questions/${questionId}/review`),
+  /* every question's review in one answer, saved so a mock exam can be marked with no connection */
+  reviews: (courseId: number) => cached<QuestionReview[]>(readKeys.reviews(courseId)),
+  /* one entry per exam that is today or later, nearest first; empty with no exam ahead */
+  readiness: (courseId: number) => cached<Readiness[]>(readKeys.readiness(courseId)),
+  mocks: (examId: number) => cached<MockExam[]>(readKeys.mocks(examId)),
+  /* Resolves once the result is safe in this browser; the outbox sends it, now when the server
+     can be reached and later when it cannot. mockId is a UUID the page chose when the exam
+     started, so the same result sent twice is saved once. */
+  saveMock: async (courseId: number, examId: number, mockId: string, body: MockInput): Promise<MockSaving> => {
+    const settled = new Promise<MockSaveOutcome>(resolve => { settling.set(mockId, resolve) })
+    try {
+      await outbox.enqueue({
+        kind: MOCK_RESULT, method: 'PUT', path: `${readKeys.mocks(examId)}/${mockId}`, body,
+        replaceKey: mockWrite.key(courseId, examId, mockId),
+      })
+    } catch (e) {
+      settling.delete(mockId)
+      throw e
+    }
+    return { settled }
+  },
   dashboard: (courseId: number) => cached<Dashboard>(readKeys.dashboard(courseId)),
   lectures: (courseId: number) => cached<Lecture[]>(readKeys.lectures(courseId)),
   exams: (courseId: number) => cached<Exam[]>(readKeys.exams(courseId)),
