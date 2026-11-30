@@ -355,4 +355,71 @@ class StudyControllerTest {
             .andExpect(status().isInternalServerError());
         verify(studyService, never()).answerSelfMarked(any(), any(), anyBoolean(), any());
     }
+
+    // ---- an answer with nothing in it ----------------------------------------------------------------
+
+    static final String EMPTY_ANSWER = "That answer was empty. Pick an option or write an answer.";
+
+    @Test
+    void anAnswerWithNoOptionAndNoTextIsRefusedAsA400WithASentence() throws Exception {
+        when(owned.question(SignedInMvc.ME.id(), 9L)).thenReturn(question(9L, QuestionType.MC));
+
+        mvc.perform(post("/api/study/answer").contentType("application/json").content("{\"questionId\":9}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$.error").value(EMPTY_ANSWER));
+        verifyNoInteractions(studyService);
+    }
+
+    @Test
+    void anEmptyWrittenAnswerIsRefusedTheSameWay() throws Exception {
+        when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(question(10L, QuestionType.SHORT_ANSWER));
+
+        mvc.perform(post("/api/study/answer").contentType("application/json")
+                .content("{\"questionId\":10,\"answerIndex\":null,\"answerText\":null,\"selfCorrect\":null}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value(EMPTY_ANSWER));
+        verifyNoInteractions(studyService);
+    }
+
+    @Test
+    void aSelfMarkAloneOnMultipleChoiceIsNotAnAnswer() throws Exception {
+        when(owned.question(SignedInMvc.ME.id(), 9L)).thenReturn(question(9L, QuestionType.MC));
+
+        // the mark is not read on multiple choice, so nothing usable is left
+        mvc.perform(post("/api/study/answer").contentType("application/json")
+                .content("{\"questionId\":9,\"selfCorrect\":true}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value(EMPTY_ANSWER));
+        verifyNoInteractions(studyService);
+    }
+
+    @Test
+    void aSelfMarkAloneOnAWrittenQuestionIsStillAnAnswer() throws Exception {
+        Question q = question(10L, QuestionType.SHORT_ANSWER);
+        when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(q);
+        when(studyService.answerSelfMarked(10L, null, false, null)).thenReturn(attempt(6L, q, Verdict.INCORRECT, 0.0));
+
+        // the student wrote nothing and marked it wrong: that is a mark, so it is recorded
+        mvc.perform(post("/api/study/answer").contentType("application/json")
+                .content("{\"questionId\":10,\"selfCorrect\":false}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.verdict").value("INCORRECT"));
+        verify(studyService).answerSelfMarked(10L, null, false, null);
+    }
+
+    @Test
+    void anEmptyAnswerSentWithAnIdIsRefusedOnEverySendAndNeverStored() throws Exception {
+        when(owned.question(SignedInMvc.ME.id(), 9L)).thenReturn(question(9L, QuestionType.MC));
+        when(owned.attemptByClientId(SignedInMvc.ME.id(), CLIENT_ID)).thenReturn(Optional.empty());
+        String body = "{\"questionId\":9,\"clientId\":\"" + CLIENT_ID + "\"}";
+
+        // a page that queued it offline sends it once, is refused, and drops it; a second send fares the same
+        for (int send = 0; send < 2; send++) {
+            mvc.perform(post("/api/study/answer").contentType("application/json").content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(EMPTY_ANSWER));
+        }
+        verifyNoInteractions(studyService);
+    }
 }

@@ -14,6 +14,13 @@ spring:
     url: jdbc:postgresql://localhost:5432/studyos
     username: studyos
     password: studyos
+    hikari:
+      # the hosted database stops when nothing has asked it anything for a few minutes, and an
+      # open connection would be checked every so often and keep it up. So the pool holds none
+      # while the app is quiet, and closes one that has been unused for two minutes (in ms)
+      maximum-pool-size: 5
+      minimum-idle: 0
+      idle-timeout: 120000
   jpa:
     open-in-view: false
     hibernate:
@@ -33,6 +40,9 @@ spring:
     jdbc:
       # the free host restarts and sleeps, and a sign-in has to survive that, so sessions live in Postgres
       initialize-schema: always
+      # expired sessions are swept on the hour. The default is every minute, which would wake
+      # the hosted database all day
+      cleanup-cron: "0 0 * * * *"
 app:
   # blank locally, so anyone can make an account. A public host sets APP_INVITE_CODE, because
   # uploads and grading spend API credit
@@ -42,6 +52,16 @@ app:
     new-concepts-per-day: 8
     # before an exam, the part of the days left that is kept for review after the last new topic
     exam-review-share: 0.2
+  keep-awake:
+    # the server's own public address. The host sets RENDER_EXTERNAL_URL; with neither set this
+    # is blank and keep-awake is off, as it is on a laptop and in the tests
+    url: ${KEEP_AWAKE_URL:${RENDER_EXTERNAL_URL:}}
+    # the hours it stays awake, on the clock of the zone below. Equal ends, such as 00:00-00:00,
+    # turn it off
+    window: "${KEEP_AWAKE_WINDOW:07:00-01:00}"
+    zone: ${KEEP_AWAKE_ZONE:UTC}
+    # the host stops a service after 15 minutes with no request, so this has to stay under that
+    every: 10m
   titles:
     # on start, name the lectures ingested before titles existed, one short Claude call each;
     # TITLE_BACKFILL=false skips it

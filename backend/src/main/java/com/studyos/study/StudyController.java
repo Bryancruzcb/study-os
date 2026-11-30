@@ -10,9 +10,11 @@ import com.studyos.domain.QuestionType;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/study")
@@ -74,7 +76,10 @@ public class StudyController {
         if (req.answerText() != null) {
             return studyService.answerShort(req.questionId(), req.answerText(), req.clientId());
         }
-        throw new IllegalArgumentException("answerIndex or answerText required");
+        // refused as the sender's mistake, not a server fault: a page that queued this answer while it
+        // had no connection drops a refusal and would send a fault again for ever
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            "That answer was empty. Pick an option or write an answer.");
     }
 
     @PostMapping("/attempts/{id}/override")
