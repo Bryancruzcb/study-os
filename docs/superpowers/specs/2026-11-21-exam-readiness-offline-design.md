@@ -239,3 +239,163 @@ font preloads, Hibernate boot flags.
 
 Reviewing a past mock question by question, cross-device resume of a mock in progress,
 offline uploads, push notifications, and new screenshots for the README.
+
+## As built
+
+Written on 2026-11-29, after the branch was built, reviewed and fixed. The design above is
+left as it was. This section lists where the result differs from it, and why.
+
+### Readiness
+
+- The rule and the endpoint are as designed.
+- The shaky part of the bar is striped green on the track colour, not a new colour. The
+  design system already had a green and a track, and stripes tell shaky from secure without
+  a second colour.
+- The "Work on these next" card keeps its skeleton until both the nearest exam and its
+  readiness are known. Otherwise it would open course-wide and then change to the exam's
+  list.
+- Only the nearest exam has a "Take a mock exam" button, in its readiness block. Other
+  exams are picked on the mock exam's setup.
+
+### Mock exam
+
+- The run in progress is stored under `studyos.mock.{username}:{examId}`, not
+  `studyos.mock.{examId}`, so it is kept per account like the rest of the saved data. It is
+  cleared when the account signs out.
+- "Finish exam" asks every time it is pressed while a question is blank, not once per
+  sitting. The question goes away by itself when an answer leaves none blank.
+- A sitting shows only the question's kind (pick or write), not its topic, lecture or
+  slides, and has no shortcut to the slide. A slide citation points at the answer, which
+  exam conditions rule out. The quiz still shows them.
+- Keys in a sitting: 1 to 9 pick an option, Enter goes to the next question, and pressing a
+  picked option again takes the pick back, so a question can be left blank.
+- Written answers are marked one at a time, and the result is saved as soon as the last is
+  marked. A mark cannot be changed after that.
+- The top bar is sticky, so the clock stays in view under a long question on a phone. On
+  screens up to 900 px wide the navigator sits under the question, and an "All questions"
+  button in the bar takes the caret to it.
+- A new mock's setup is pre-filled from the mock just sat, without waiting for the list of
+  mocks.
+- A mock draws only from questions whose answer key is saved, and does not start when none
+  is. A restored sitting missing a key marks that question wrong and says its answer could
+  not be loaded.
+- The result shows the browser's score. The server marks the multiple choice again when it
+  saves, but its score is not compared with the browser's or shown.
+- The server refuses two more things with a 400 and a sentence: a `startedAt` before 1970
+  (a later one is still saved, so a device whose clock was never set keeps its mock), and
+  an answer text holding a null character, which Postgres cannot store.
+
+### Study answers on the server
+
+- `POST /api/study/answer` turns down, with a 400 and a sentence, before any model call and
+  before anything is stored: written text over 8000 characters, blank text with no mark,
+  text with no option on a multiple-choice question, an option on a written question, and a
+  null character in the text. These used to be 500s, and an offline client sends a 5xx
+  again for ever, so none may be one. A replay of a `clientId` already saved still gets its
+  stored result first.
+- Override and self-grade answer 409 with a sentence where they used to raise a 500: an
+  override of a PENDING attempt, a self-grade of a marked one, and either on an attempt
+  that is not its topic's newest.
+- Whose replayed answer or mock it is gets decided from one read. Before, a copy that lost a
+  race between two reads could get a 404; now every copy gets 200 and the saved result.
+- The study day has its own zone, which the design did not have. `app.zone` (`APP_ZONE`)
+  names it; blank means the machine's zone. Render's clock is UTC, so without it the day
+  turned over in the Pacific afternoon and an exam left the readiness figure on its own
+  afternoon. `render.yaml` sets `America/Los_Angeles`. `docker-compose.yml` does not set it,
+  so a compose run still counts days in UTC.
+
+### Offline
+
+- The pack differs from the design's list. It does not refetch the overview, it adds the
+  mocks of each exam ahead, a pack made on an earlier day is due, and no pack runs while any
+  write waits in the outbox. Each read has a 60 s limit, and a failed pack is not retried
+  until the next trigger. A pack read that runs past its limit fails quietly, without
+  telling the connection the server is waking, so it cannot start the same pack over and
+  over.
+- `api.studyQueue` reads only the saved copy. Fetching the queue is the pack's job, so the
+  server's queue can never list again a topic answered offline.
+- A study answer's `clientId` is per answer (question, pick and text), not per question. An
+  answer whose POST is lost online is marked on the device and queued under the same id,
+  instead of asking the student to retry.
+- A multiple-choice or self-marked answer uses the ordinary 20 s write limit, not the
+  grader's 120 s.
+- A 5xx counts as a reason to fall back to saved data on study and the quiz, as it already
+  did for saved reads. A 4xx never falls back.
+- Saved mode on the study page holds while any course's study answers are unsynced, not only
+  this course's.
+- Quiz progress is not a cached read in the design's sense. It waits for the server in full,
+  because another device may have moved the run on, and falls back to the saved run only
+  when the request fails or the server is already known not to answer. Pages that opened on
+  a saved copy take a fresher one when it lands (the quiz, the bank, the study page's
+  lectures, the mock page's questions and exams). The mock setup's list of mocks, the mock
+  page's "up from NN%" figure and the bulk reviews do not, on purpose: each would overwrite
+  something the page needs to keep.
+- Reporting a question is turned off with a reason while not online. The study page has no
+  Report control, so this applies on the quiz.
+- The outbox does not drop a write on its first 403. A missing CSRF cookie at a cold start
+  produced one and lost answers, so it asks `GET /api/auth/me`, which plants the cookie, and
+  sends once more. A second 403 is a refusal.
+- The outbox sets aside a write the server keeps failing on. After 3 server errors of its
+  own (a 5xx other than 502, 503 or 504) to the same write, while `GET /api/auth/me` still
+  answers 2xx, the write is kept on the device but taken out of the line, so the writes
+  behind it can go. The banner offers "Try again", which sends each one once more. Without
+  this, one write the server could never take would hold every answer behind it for ever.
+  An outage, a timeout or a 502, 503 or 504 sets nothing aside.
+- A 2xx counts as the server taking a queued write only when it is JSON, or an empty 204 to
+  a DELETE. Anything else, such as an HTML page from a proxy, leaves the write queued.
+- Whichever tab sends a queued write tells the other tabs over a BroadcastChannel, so the
+  page that queued it hears how it ended.
+- The written-answer boxes stop at 8000 characters, the server's limit, and a longer text
+  is cut to that before it is sent or queued.
+- Sign-out asks first when writes are waiting, because it deletes them. It takes effect in
+  the browser at once. A sign-out the server could not be told of is remembered in
+  `localStorage` (`studyos.signout`) and sent when the server can be reached, and nobody is
+  signed in on that browser meanwhile.
+- An account other than the one the browser last showed (`studyos.lastUser`) lands on the
+  home page when it signs in, so it never sees a page opened under another account.
+- A new build never reloads an open page. The design said only that navigations get the
+  cached shell. As built, a navigation gets the newest installed build's shell from that
+  build's cache, the page that is open keeps its build, and a waiting worker takes over only
+  when the one open page already runs its build. If an old page then fails to load a lazy
+  file, the banner offers "Reload". A reload made straight after a deploy can still open
+  the old build, because that is when the browser first hears of the new worker; the next
+  load opens the new one.
+- The connection banner's text that a screen reader hears is a separate status region that
+  is always on the page and says "Answers waiting to sync." with no count, so it is not read
+  out again for every answer.
+
+### Faster first load
+
+- Keep-awake cannot start a stopped service, so "no wake-up wait inside the window" holds
+  only once the service is up. `.github/workflows/uptime.yml` requests `/api/ping` at 14:10
+  and 15:10 UTC each day, one of which is 07:10 Pacific in either season. That is best
+  effort, because GitHub runs schedules late and can skip them.
+- The window accepts `24:00` as an end, so `00:00-24:00` keeps the service up all day, at
+  about 744 of the 750 free hours in a 31-day month. The setting is three environment
+  variables: `KEEP_AWAKE_URL` (which wins over Render's `RENDER_EXTERNAL_URL`),
+  `KEEP_AWAKE_WINDOW` and `KEEP_AWAKE_ZONE`.
+- The class archive saves about a third of a start, not half. At a quarter of a CPU and
+  512 MB the whole process took a median of 45 s with it and 73 s without. Spring's
+  "Started in" line suggests more, but it leaves out the seconds the JVM spends reading the
+  archive. It has not been measured on Render.
+- The archive is trained with `-XX:MaxRAM=512m`, so a large build machine sizes the heap as
+  the small host does, and the build ends with a `-Xshare:on` check, because an archive the
+  JVM refuses is otherwise skipped without a word.
+- The page, `/sw.js` and the manifest are validated by an `ETag` that is a hash of the
+  file, with no `Last-Modified`. A file's date in the image is the build time, so after a
+  rollback a browser holding the newer page would have been told nothing changed.
+- The icons are cached for a day as `private`, because their responses still plant the
+  sign-in's CSRF cookie. Files under `/assets` no longer plant it.
+
+### Known gaps
+
+- In a mock exam at 375 px, pressing Enter to move on while the caret is still on the
+  prompt and the page is scrolled down does not bring the next question into view. Tapping
+  Next question, Previous or the navigator does. The prompt is the same element for every
+  question and already has the caret, so moving the caret to it does nothing.
+- A sign-out request already on its way when another tab signs in could still end the new
+  session.
+- A connection that keeps flipping between online and waking can start a pack again on
+  each return; there is no back-off.
+- Not checked: a real iPhone or an installed app, a screen reader, two real browser tabs for
+  the outbox messages, and any of the faster-first-load changes on Render itself.
