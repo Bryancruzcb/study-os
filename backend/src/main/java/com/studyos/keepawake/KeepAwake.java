@@ -58,8 +58,9 @@ public class KeepAwake implements SchedulingConfigurer {
         if (!props.on()) return;
         // the first request waits a full turn: a server that has just started was just visited
         tasks.addFixedDelayTask(new FixedDelayTask(this::ping, props.every(), props.every()));
-        log.info("keep-awake: {} every {}, {} to {} {}",
-            props.url(), props.every(), window.from(), window.to(), props.zone());
+        // the window as it was set, so an end of 24:00 reads as 24:00
+        log.info("keep-awake: {} every {}, {} {}",
+            props.url(), props.every(), props.window().strip(), props.zone());
     }
 
     /** One turn. Outside the hours, or with no address, it does nothing. It never throws. */

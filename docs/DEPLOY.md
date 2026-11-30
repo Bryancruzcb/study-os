@@ -93,6 +93,8 @@ username and password.
   November 2026, before the changes in "A faster first load" below. Keep-awake now stops
   the service from going idle between 07:00 and 01:00 Pacific time. Outside those hours the
   first page load after a quiet spell is still slow; later ones are not.
+- The server's day is Pacific time, set by `APP_ZONE` in `render.yaml`. "The study day"
+  below says what that changes.
 - Sign-ins last 14 days and survive the service stopping, because sessions are stored in
   the database.
 - A friend who forgets their password can reset it from the sign-in form. On the public host
@@ -108,6 +110,32 @@ username and password.
   extraction. HEIC photos, old .ppt/.doc files and spreadsheets are refused with a note on
   how to export them. The Docker image installs Carlito, Caladea and Liberation fonts so
   slides set in Calibri, Cambria, Arial or Times keep their layout when drawn.
+
+## The study day
+
+`APP_ZONE` names the time zone whose calendar the server uses for "today". `render.yaml`
+sets it to `America/Los_Angeles`.
+
+"Today" decides three things: which questions are due, whether an exam is still ahead or has
+passed, and when a course's exam plan is worked out again. Render's own clock is UTC. On
+that clock the day ends at 4 pm Pacific in winter and 5 pm in summer. So without `APP_ZONE`
+an exam left the readiness figure and the mock exam page that afternoon on exam day, and
+tomorrow's questions came due then too.
+
+- **To change it,** edit the value in `render.yaml` and push to `master`. Use a zone name
+  such as `America/New_York`, not an abbreviation such as `EST`.
+- **Changing it moves the hour at which the study day turns over.** The day turns over at
+  midnight in the zone you name. Everyone on the server shares that one zone, so pick the
+  one most of its students live in.
+- **Without it,** the server uses the zone of the machine it runs on. That is your own zone
+  when you start the backend with Maven. Inside a container it is UTC, on Render and under
+  `docker compose` alike. `docker-compose.yml` does not set `APP_ZONE`, so add it to the
+  `app` service there if the day matters to you locally.
+- A name the server does not know stops the start. The log says
+  `app.zone must be a zone such as America/Los_Angeles but was ...`.
+
+`APP_ZONE` and `KEEP_AWAKE_ZONE` are separate settings. The first is whose day it is. The
+second is only the clock the keep-awake hours are read on.
 
 ## A faster first load
 
@@ -128,29 +156,48 @@ and does not stop. `/api/ping` does not touch the database.
   `KEEP_AWAKE_URL`.
 - **The window.** `render.yaml` sets `KEEP_AWAKE_WINDOW` to `07:00-01:00` and
   `KEEP_AWAKE_ZONE` to `America/Los_Angeles`. The window is two 24-hour times. The start is
-  inside it, the end is not, and an end earlier than the start runs through midnight.
-  Without the two variables the server uses `07:00-01:00` in UTC.
+  inside it, the end is not, and an end earlier than the start runs through midnight. An
+  end of `24:00` is the end of the day. Without the two variables the server uses
+  `07:00-01:00` in UTC.
 - **To change the hours,** edit the two values in `render.yaml` and push to `master`.
 - **To turn it off,** set `KEEP_AWAKE_WINDOW` to a window with equal ends, such as
   `00:00-00:00`.
+- **To never sleep,** set `KEEP_AWAKE_WINDOW` to `00:00-24:00`. Read the hour budget below
+  first.
 
-Keep-awake cannot start a stopped service, because a stopped server runs nothing. The first
-visit after 07:00 still waits for one start. From then until 01:00 the service stays up, and
-it stops about 15 minutes after the window ends.
+Keep-awake only keeps a running service running. It cannot start a stopped one, because a
+stopped server runs nothing. The service stops about 15 minutes after the window ends at
+01:00, and it stays stopped until a request from outside arrives.
+
+So a request from outside is sent each morning. `.github/workflows/uptime.yml` asks for
+`/api/ping` at 14:10 and at 15:10 UTC every day. One of those is 07:10 Pacific in summer
+and the other is 07:10 Pacific in winter, because GitHub's schedule is in UTC and does not
+follow daylight saving. That request starts the service, and keep-awake holds it up until
+01:00.
+
+The morning request is best effort. GitHub runs scheduled workflows late when it is busy,
+often by several minutes and sometimes by much more, and it can skip a run. GitHub also
+turns off schedules in a public repository that has had no activity for 60 days. On a
+morning when the request is late or missing, the first visitor after 07:00 still waits for
+one start.
+
+A window of `00:00-24:00` is the only way to never sleep. The service is then never
+stopped, so nothing has to wake it.
 
 The hour budget: Render's free plan gives a workspace 750 instance hours a month, and a
 service uses them while it is running. 18 hours a day is 558 hours in a 31-day month. That
 leaves about 190 hours for visits outside the window, each of which keeps the service up
-for at least 15 minutes. A window of all 24 hours would use 744 hours and leave almost
-nothing. Render's documentation says that a workspace with no hours left has its free
-services suspended until the next month.
+for at least 15 minutes. A window of `00:00-24:00` uses about 744 of the 750 hours in a
+31-day month. That leaves 6 hours of slack, and nothing for a second free service in the
+same workspace. Render's documentation says that a workspace with no hours left has its
+free services suspended until the next month.
 
 The 750 hours are shared by every free web service in the workspace. A second free service
 that also stayed awake 18 hours a day would bring the total to 1,116 hours, which is over
 the limit. Before you add one, shorten this window or put one of the two in another
 workspace.
 
-At start the log has one line, `keep-awake: https://... every PT10M, 07:00 to 01:00
+At start the log has one line, `keep-awake: https://... every PT10M, 07:00-01:00
 America/Los_Angeles`. A request that fails writes one warning line, and the next one is
 tried 10 minutes later.
 
@@ -221,6 +268,12 @@ them but asks each time whether they changed, and gets a short "not modified" an
 they did not. The icons may be kept for a day by the visitor's own browser. Every `/api`
 answer is still `no-store`.
 
+The server answers "did it change?" for those three files from a hash of the file's
+contents, sent as the `ETag` header. It does not send `Last-Modified` for them. A file's
+date in the image is the time of the build, so a date cannot tell two builds apart safely:
+after a rollback to an older build, a browser holding the newer page would be told nothing
+had changed, and that page names scripts the older build does not have.
+
 ## Schema and backups
 
 Hibernate no longer updates the schema on boot. Flyway applies
@@ -255,7 +308,8 @@ Artifacts expire after 90 days.
 
 `.github/workflows/uptime.yml` curls `https://study-os-7o9j.onrender.com/api/ping` every
 six hours and waits through a free-tier cold start. A red run means the demo did not
-answer 200 after about three minutes.
+answer 200 after about three minutes. The same workflow also runs at 14:10 and 15:10 UTC
+each day as the morning wake described under "Keep-awake".
 
 ### Protect master
 

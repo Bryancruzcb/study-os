@@ -1,9 +1,16 @@
 package com.studyos.config;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HexFormat;
 import org.springframework.boot.autoconfigure.web.WebProperties;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.config.annotation.ContentNegotiationConfigurer;
@@ -21,6 +28,11 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * in the visitor's own browser only: its response still plants that visitor's CSRF token, which
  * a cache shared between visitors must not hand to the next one. (A hashed file plants none, see
  * CsrfCookieFilter.) Any other file keeps the no-store default, and so does every /api answer.
+ *
+ * <p>"Did it change?" is answered for those three from a hash of the file's contents, never from its
+ * date. The date is when the jar was built, and going back to an older build would tell a browser
+ * holding a newer page that nothing had changed since. That page names scripts the older build does
+ * not have.
  *
  * <p>A request for / or for one of the app's routes is forwarded to /index.html, so it gets the
  * page's header.
@@ -46,10 +58,24 @@ public class StaticCacheConfig implements WebMvcConfigurer {
         // one path segment only, so these never match a hashed file under /assets
         registry.addResourceHandler("/*.html", "/*.js", "/*.webmanifest")
             .addResourceLocations(locations)
-            .setCacheControl(ASK_EACH_TIME);
+            .setCacheControl(ASK_EACH_TIME)
+            .setUseLastModified(false)
+            .setEtagGenerator(StaticCacheConfig::contentTag);
         registry.addResourceHandler("/*.png", "/*.svg", "/*.ico")
             .addResourceLocations(locations)
             .setCacheControl(ICON);
+    }
+
+    /** The validator a file goes out with: a hash of what is in it, so only the same contents match. */
+    static String contentTag(Resource file) {
+        // these are the page, the service worker and the manifest, a few kilobytes each
+        try (InputStream in = file.getInputStream()) {
+            return '"' + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(in.readAllBytes())) + '"';
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("every Java runtime has SHA-256", e);
+        }
     }
 
     @Override

@@ -767,12 +767,18 @@ class PersistenceTest {
         MockExam newer = mock(midterm, UUID.randomUUID(), noon.plus(1, ChronoUnit.HOURS));
         MockExam forTheFinal = mock(finalExam, UUID.randomUUID(), noon.plus(2, ChronoUnit.HOURS));
 
-        assertThat(mockExams.findByIdAndExamIdAndExamCourseOwnerId(older.id, midterm.id, alice.id)).isPresent();
-        assertThat(mockExams.findByIdAndExamIdAndExamCourseOwnerId(older.id, midterm.id, bob.id)).isEmpty();
-        // the account's own other exam does not find it either
-        assertThat(mockExams.findByIdAndExamIdAndExamCourseOwnerId(older.id, finalExam.id, alice.id)).isEmpty();
-        assertThat(mockExams.existsById(older.id)).isTrue();
-        assertThat(mockExams.existsById(UUID.randomUUID())).isFalse();
+        entityManager.flush();
+        entityManager.clear();
+        // one read gives the mock with the exam and the account it belongs to, which is all Owned compares
+        assertThat(mockExams.findHeldById(older.id)).get().satisfies(held -> {
+            assertThat(held.getMock().id).isEqualTo(older.id);
+            assertThat(held.getMock().minutes).isEqualTo(older.minutes);
+            assertThat(held.getExamId()).isEqualTo(midterm.id).isNotEqualTo(finalExam.id);
+            assertThat(held.getOwnerId()).isEqualTo(alice.id).isNotEqualTo(bob.id);
+        });
+        assertThat(mockExams.findHeldById(forTheFinal.id)).get()
+                .satisfies(held -> assertThat(held.getExamId()).isEqualTo(finalExam.id));
+        assertThat(mockExams.findHeldById(UUID.randomUUID())).isEmpty();
         assertThat(mockExams.findByExamIdOrderByFinishedAtDescCreatedAtDescIdDesc(midterm.id))
                 .extracting(found -> found.id).containsExactly(newer.id, older.id);
         assertThat(mockExams.findByExamCourseId(mine.id))
@@ -887,15 +893,30 @@ class PersistenceTest {
         attemptWithClientId(q, null);
         entityManager.clear();
 
-        assertThat(attempts.findByClientIdAndQuestionConceptCourseOwnerId(clientId, alice.id))
-                .get().satisfies(found -> {
-                    assertThat(found.id).isEqualTo(saved.id);
-                    assertThat(found.clientId).isEqualTo(clientId);
-                });
-        assertThat(attempts.findByClientIdAndQuestionConceptCourseOwnerId(clientId, bob.id)).isEmpty();
-        assertThat(attempts.existsByClientId(clientId)).isTrue();
-        assertThat(attempts.existsByClientId(UUID.randomUUID())).isFalse();
-        assertThat(attempts.findByClientIdAndQuestionConceptCourseOwnerId(UUID.randomUUID(), alice.id)).isEmpty();
+        // one read gives the answer with the account it belongs to, which is all Owned compares
+        assertThat(attempts.findHeldByClientId(clientId)).get().satisfies(held -> {
+            assertThat(held.getAttempt().id).isEqualTo(saved.id);
+            assertThat(held.getAttempt().clientId).isEqualTo(clientId);
+            assertThat(held.getAttempt().question.id).isEqualTo(q.id);
+            assertThat(held.getOwnerId()).isEqualTo(alice.id).isNotEqualTo(bob.id);
+        });
+        assertThat(attempts.findHeldByClientId(UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    void anAnswerInACourseNobodyOwnsIsHeldByNobody() {
+        // a course from before accounts existed has no owner until the first account adopts it
+        Course unowned = course("CS 146");
+        Question q = question(concept(unowned, material(unowned, "hash-client-id-unowned"), "heaps"),
+                QuestionType.MC, QuestionStatus.ACTIVE);
+        UUID clientId = UUID.randomUUID();
+        Attempt saved = attemptWithClientId(q, clientId);
+        entityManager.clear();
+
+        assertThat(attempts.findHeldByClientId(clientId)).get().satisfies(held -> {
+            assertThat(held.getAttempt().id).isEqualTo(saved.id);
+            assertThat(held.getOwnerId()).isNull();
+        });
     }
 
     @Test

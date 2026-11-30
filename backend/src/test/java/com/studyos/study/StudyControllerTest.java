@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -89,6 +91,7 @@ class StudyControllerTest {
         a.id = 4L;
         a.question = q;
         a.verdict = Verdict.CORRECT;
+        when(owned.question(SignedInMvc.ME.id(), 9L)).thenReturn(q);
         when(studyService.answerMc(9L, 2, null)).thenReturn(a);
         mvc.perform(post("/api/study/answer")
                 .contentType("application/json")
@@ -108,6 +111,7 @@ class StudyControllerTest {
         a.id = 5L;
         a.question = q;
         a.verdict = Verdict.INCORRECT;
+        when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(q);
         when(studyService.answerShort(10L, "SYN then ACK", null)).thenReturn(a);
         mvc.perform(post("/api/study/answer")
                 .contentType("application/json")
@@ -207,6 +211,7 @@ class StudyControllerTest {
     @Test
     void anAnswerWithNoIdLooksNothingUp() throws Exception {
         Question q = question(9L, QuestionType.MC);
+        when(owned.question(SignedInMvc.ME.id(), 9L)).thenReturn(q);
         when(studyService.answerMc(9L, 2, null)).thenReturn(attempt(4L, q, Verdict.CORRECT, 1.0));
 
         mvc.perform(post("/api/study/answer").contentType("application/json")
@@ -344,16 +349,72 @@ class StudyControllerTest {
         verify(studyService, never()).answerSelfMarked(any(), any(), anyBoolean(), any());
     }
 
+    // ---- an answer of the wrong kind for its question -------------------------------------------------
+
+    static final String NEEDS_AN_OPTION = "That question is multiple choice. Pick an option.";
+    static final String NEEDS_TEXT = "That question takes a written answer, not an option.";
+
     @Test
-    void aSelfMarkSentForAMultipleChoiceQuestionWithTextGoesWhereTextAlwaysWent() throws Exception {
-        Question q = question(9L, QuestionType.MC);
-        when(owned.question(SignedInMvc.ME.id(), 9L)).thenReturn(q);
-        when(studyService.answerShort(9L, "3", null)).thenThrow(new IllegalArgumentException("not a short-answer question"));
+    void textSentForAMultipleChoiceQuestionIsA400WhetherOrNotItCarriesAMark() throws Exception {
+        when(owned.question(SignedInMvc.ME.id(), 9L)).thenReturn(question(9L, QuestionType.MC));
+
+        for (String body : List.of("{\"questionId\":9,\"answerText\":\"3\",\"selfCorrect\":true}",
+                "{\"questionId\":9,\"answerText\":\"3\"}")) {
+            mvc.perform(post("/api/study/answer").contentType("application/json").content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$.error").value(NEEDS_AN_OPTION));
+        }
+        verifyNoInteractions(studyService);
+    }
+
+    @Test
+    void anOptionSentForAWrittenQuestionIsA400() throws Exception {
+        when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(question(10L, QuestionType.SHORT_ANSWER));
+
+        for (String body : List.of("{\"questionId\":10,\"answerIndex\":2}",
+                "{\"questionId\":10,\"answerIndex\":2,\"answerText\":\"SYN then ACK\",\"selfCorrect\":true}")) {
+            mvc.perform(post("/api/study/answer").contentType("application/json").content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(NEEDS_TEXT));
+        }
+        verifyNoInteractions(studyService);
+    }
+
+    // ---- a written answer too long to store ------------------------------------------------------------
+
+    static final String TOO_LONG = "A written answer is 8000 characters at most.";
+
+    @Test
+    void aWrittenAnswerOver8000CharactersIsA400AndNeverReachesTheGrader() throws Exception {
+        when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(question(10L, QuestionType.SHORT_ANSWER));
+        when(owned.attemptByClientId(SignedInMvc.ME.id(), CLIENT_ID)).thenReturn(Optional.empty());
+        String tooLong = "a".repeat(8001);
+
+        // as the page sends it for grading, and as it sends the copy the student marked
+        for (String body : List.of("{\"questionId\":10,\"answerText\":\"" + tooLong + "\"}",
+                "{\"questionId\":10,\"answerText\":\"" + tooLong + "\",\"selfCorrect\":true,\"clientId\":\""
+                    + CLIENT_ID + "\"}")) {
+            mvc.perform(post("/api/study/answer").contentType("application/json").content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$.error").value(TOO_LONG));
+        }
+        // the service is what calls the grader and the database: neither was reached
+        verifyNoInteractions(studyService);
+    }
+
+    @Test
+    void aWrittenAnswerOfExactly8000CharactersGoesToTheGrader() throws Exception {
+        Question q = question(10L, QuestionType.SHORT_ANSWER);
+        when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(q);
+        String longest = "a".repeat(8000);
+        when(studyService.answerShort(10L, longest, null)).thenReturn(attempt(6L, q, Verdict.CORRECT, 1.0));
 
         mvc.perform(post("/api/study/answer").contentType("application/json")
-                .content("{\"questionId\":9,\"answerText\":\"3\",\"selfCorrect\":true}"))
-            .andExpect(status().isInternalServerError());
-        verify(studyService, never()).answerSelfMarked(any(), any(), anyBoolean(), any());
+                .content("{\"questionId\":10,\"answerText\":\"" + longest + "\"}"))
+            .andExpect(status().isOk());
+        verify(studyService).answerShort(10L, longest, null);
     }
 
     // ---- an answer with nothing in it ----------------------------------------------------------------
@@ -371,15 +432,29 @@ class StudyControllerTest {
         verifyNoInteractions(studyService);
     }
 
-    @Test
-    void anEmptyWrittenAnswerIsRefusedTheSameWay() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "\"\"", "\"   \"", "\"\\n\\t \""})
+    void anEmptyWrittenAnswerIsRefusedTheSameWay(String noText) throws Exception {
         when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(question(10L, QuestionType.SHORT_ANSWER));
 
+        // no text, empty text and text that is only spaces are all nothing written
         mvc.perform(post("/api/study/answer").contentType("application/json")
-                .content("{\"questionId\":10,\"answerIndex\":null,\"answerText\":null,\"selfCorrect\":null}"))
+                .content("{\"questionId\":10,\"answerIndex\":null,\"answerText\":" + noText + ",\"selfCorrect\":null}"))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.error").value(EMPTY_ANSWER));
         verifyNoInteractions(studyService);
+    }
+
+    @Test
+    void aBlankWrittenAnswerTheStudentMarkedIsStillAnAnswer() throws Exception {
+        Question q = question(10L, QuestionType.SHORT_ANSWER);
+        when(owned.question(SignedInMvc.ME.id(), 10L)).thenReturn(q);
+        when(studyService.answerSelfMarked(10L, "", false, null)).thenReturn(attempt(6L, q, Verdict.INCORRECT, 0.0));
+
+        mvc.perform(post("/api/study/answer").contentType("application/json")
+                .content("{\"questionId\":10,\"answerText\":\"\",\"selfCorrect\":false}"))
+            .andExpect(status().isOk());
+        verify(studyService).answerSelfMarked(10L, "", false, null);
     }
 
     @Test

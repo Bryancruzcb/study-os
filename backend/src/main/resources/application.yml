@@ -47,6 +47,10 @@ app:
   # blank locally, so anyone can make an account. A public host sets APP_INVITE_CODE, because
   # uploads and grading spend API credit
   invite-code: ${APP_INVITE_CODE:}
+  # whose day it is: "today" for what is due and for whether an exam has passed is read on this
+  # zone's clock. Blank means the machine's own zone, which is right on a laptop. A host runs in
+  # UTC, so it sets APP_ZONE to where the students are, such as America/Los_Angeles
+  zone: ${APP_ZONE:}
   study:
     # a bulk import fills the calendar forward at this many new concepts a day per course
     new-concepts-per-day: 8
@@ -57,7 +61,7 @@ app:
     # is blank and keep-awake is off, as it is on a laptop and in the tests
     url: ${KEEP_AWAKE_URL:${RENDER_EXTERNAL_URL:}}
     # the hours it stays awake, on the clock of the zone below. Equal ends, such as 00:00-00:00,
-    # turn it off
+    # turn it off, and 00:00-24:00 is the whole day
     window: "${KEEP_AWAKE_WINDOW:07:00-01:00}"
     zone: ${KEEP_AWAKE_ZONE:UTC}
     # the host stops a service after 15 minutes with no request, so this has to stay under that
