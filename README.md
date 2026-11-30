@@ -12,10 +12,15 @@ board or a saved web page), get back concepts and questions cited to their
 source pages, then study them daily with spaced repetition, paced to my exam dates. When
 I want to test myself on everything at once, a quiz shuffles every question from every
 topic together and shows, after each answer, why each option is right or wrong according
-to the slides, with a diagram where a picture helps. The project page is at
-https://bryancruzcb.github.io/study-os/.
+to the slides, with a diagram where a picture helps. Before an exam, the dashboard says how
+ready I am for it, and a timed mock exam tests me on its lectures under exam conditions.
+Studying, quizzes and mock exams keep working with no connection, and the answers sync
+when it comes back. The project page is at https://bryancruzcb.github.io/study-os/.
 
 ## Walkthrough
+
+The video and the screenshots below were made before readiness, the mock exam and offline
+mode were added, so none of them shows those.
 
 [![A walkthrough of Study OS: the home page's course tiles lighting up under the pointer,
 the Practice tab switching from Study to Quiz, a ten-question quiz on one lecture with a
@@ -137,7 +142,12 @@ something to work on.*
 - Grading: multiple choice is checked against the stored answer index. A short answer
   gets one call to Claude Sonnet 5.5 against the question's rubric. If that call fails,
   or Claude declines or runs out of room, the attempt stays PENDING and I grade it
-  myself, so studying never blocks on the API.
+  myself, so studying never blocks on the API. A written answer is 8000 characters at most,
+  and the answer box stops there. An answer the server can never take (empty, too long, or
+  the wrong kind for its question) is a 400 with a sentence, before any call to Claude. A
+  verdict change it cannot make, such as one on an answer that is not the topic's newest,
+  is a 409 with a sentence. Neither is ever a 500, so a saved answer that can never be
+  taken is dropped instead of being sent again for ever.
 - Quiz: every question in the course, or in the lectures I pick, shuffled into one quiz.
   A shorter quiz deals from every topic in turn, so ten questions cover ten topics before
   any topic gets a second. A short answer shows the model answer and its rubric and I mark
@@ -148,6 +158,30 @@ something to work on.*
   nearest exam, the score so far and every topic in the quiz with its lecture, its slides
   and how it has gone. O opens the cited slide in the lecture's PDF, and Report question
   takes a bad question out of the bank and the quiz, with Undo.
+- Readiness: for each exam today or later, a percentage of how ready I am. A topic is a
+  concept with at least one live question, and an exam covers the topics of its lectures.
+  Each topic's answers are lined up in time order, study answers and mock exam answers
+  alike, and only the right answers at the end of that line count: two or more in a row
+  make it secure, one makes it shaky, a wrong last answer makes it weak, and no answer
+  leaves it not started. The figure is secure topics plus half the shaky ones, over all the
+  exam's topics, rounded. On the dashboard the nearest exam leads its plan with the figure,
+  a bar in four parts with the same counts written beside it, its last mock score and a
+  Take a mock exam button, and the peach card lists that exam's five weakest topics. Other
+  exams ahead show "NN% ready" on their line. "How this is worked out" states the rule. The
+  server works it out from stored answers on every read and writes nothing.
+- Mock exam: a timed practice exam for one exam. The setup proposes 20 questions (fewer
+  when the exam has fewer) and a minute and a half a question, rounded up, or the numbers of
+  that exam's last mock. The questions come only from the exam's lectures, dealt across its
+  topics so no topic gets a second question before every topic has one. It is one question
+  at a time with no feedback, free to move back and forth and change answers, with a
+  numbered navigator and a countdown in the top bar. The clock runs from a stored deadline,
+  so a reload or a closed tab does not stop it, and at zero the exam finishes by itself. An
+  unanswered question counts as wrong. I mark my written answers against the model answer
+  and rubric, with no call to Claude, so a mock costs nothing. The result gives the score,
+  the time used, each lecture weakest first, every missed question with its explanation,
+  and the readiness after the mock. The server marks the multiple choice again when it
+  saves the result. A mock records no study attempt and moves no review date; it only
+  counts toward readiness.
 - Explanations: a question can carry an explanation, a note for each option and a Mermaid
   diagram, all drawn only from its lecture's slides and cited by slide number. New uploads
   get them from ingest. The questions banked before ingest could write them were explained
@@ -160,12 +194,12 @@ something to work on.*
 - Home is a grid of course tiles, one per class, each showing what is due today and how
   much is in the bank, with a Study button when something is due. A New course button
   beside the heading makes a course and opens its bank for the first upload. Inside a
-  course there are three tabs. Practice has a Study / Quiz
+  course there are three tabs. Practice has a Study / Quiz / Mock exam
   switch at the top: Study (answer, override a verdict, self-grade a PENDING one, and step
   back through the questions already answered in this visit to override or self-grade
-  them there) and Quiz (above). The other two are Bank (upload lecture files, open a concept,
+  them there), Quiz and Mock exam (above). The other two are Bank (upload lecture files, open a concept,
   retire bad questions behind a confirm step and restore them when I misclick) and
-  Dashboard (the course's exams, added, edited and deleted there, the nearest one leading with what today holds for it and when
+  Dashboard (the course's exams, added, edited and deleted there, the nearest one leading with how ready I am for it, what today holds for it and when
   new topics give way to review, how many concepts are due, the share of graded answers I
   got right, the five weakest concepts to work on next, and every lecture on one path with
   a bar of how its concepts stand that opens to the concepts themselves).
@@ -175,6 +209,79 @@ something to work on.*
 - Look: light by default with a matching dark theme. It follows the system setting until
   the moon or sun button in the top bar picks one, and the browser remembers the pick.
   The style rules (palette, type, components, motion) are in [DESIGN.md](DESIGN.md).
+
+## With no connection
+
+Once I have opened a course online, the browser saves what that course needs offline:
+today's study queue, the quiz list and my quiz run, every question's answer key, the
+lectures, the exams with their readiness and earlier mocks, and the dashboard. A line under
+the course says when it was saved. It is saved again when it is over an hour old, was made
+on an earlier day, or the bank has changed.
+
+With no connection, or while the free host is waking up, the app still opens from a
+service worker, and every page I have opened before shows its saved copy. A line at the
+top says I am offline or that the server is waking, and from when the copy on screen is.
+
+- What works: today's study queue, quizzes and mock exams, start to finish. Multiple
+  choice is marked on the device against the saved answer key. A written answer shows the
+  model answer and rubric, and I mark it myself, so there is no call to the grader.
+- What does not: uploads, generating questions, editing courses and exams, changing a
+  verdict, reporting a question, the slide PDFs, signing in, and the bank unless I opened
+  it before. Those say they need a connection. The dashboard's figures stay as they were
+  saved until the server is reached again.
+
+How answers sync: each answer waits in an outbox on the device and is sent, in order, when
+the server can be reached. A study answer carries an id the browser picks, so sending it
+twice still records it once. Quiz progress and mock results are saved to a fixed address,
+so a second copy changes nothing. If the server refuses a saved answer, it is dropped and
+the bar at the top says why. If the server keeps failing on one (three server
+errors while it still answers other requests), that answer is set aside on the device so
+the ones behind it can go, and the bar offers Try again. An answer is dated when it
+reaches the server, so a late sync schedules from that day.
+
+Signing out with answers still waiting asks first, because signing out deletes them from
+the device. A sign-out made with no connection takes effect at once, and the server is
+told when it can be reached.
+
+A new version never reloads a page I have open. The next page load after it has installed
+is the new version. If the old page then needs a file the server no longer has, such as
+the diagram library, the bar says a new version is ready and offers Reload.
+
+## On a phone
+
+Every screen fits a 375 px wide phone with no sideways scroll. On a touch screen the
+controls a thumb uses often are at least 44 px. During a mock exam the clock stays in the
+top bar while a long question scrolls. Study OS has a web app manifest and icons, so a
+phone's browser can add it to the home screen, where it opens in its own window. I checked
+the phone layouts in Chrome at phone size with touch. I have not checked them on an iPhone,
+or on a phone with the app installed.
+
+## The slow first load
+
+The live demo runs on Render's free plan, which stops the service after 15 minutes with no
+traffic. Waking it again took 82 to 112 seconds when I measured it in November 2026. A
+warm visit takes under a second. What I did about it:
+
+- Keep-awake. Between 07:00 and 01:00 Pacific the server requests its own `/api/ping`
+  every 10 minutes, so it is never idle long enough to stop. This only keeps a running
+  service running; it cannot start a stopped one. So a GitHub Actions schedule requests
+  `/api/ping` at 14:10 and 15:10 UTC each day, one of which is 07:10 Pacific in either
+  season, to start it. That request is best effort, because GitHub runs scheduled jobs late
+  and sometimes skips them.
+- A faster start. The Docker image carries a class-data-sharing archive, a file of the
+  classes a start loads, made while the image is built. In a container held to a quarter
+  of a CPU and 512 MB, it cut the median start from 73 seconds to 45. It has not been
+  measured on Render.
+- The saved app. A returning visitor sees the app and saved data at once from the service
+  worker, even while the server wakes, and the bar says "Waking the server. This can take a
+  minute."
+- A first paint. `index.html` draws a skeleton of the page before any script runs.
+- Cache headers. Files under `/assets` are cached for a year. The page, the service worker
+  and the manifest are checked against a hash of their contents on each visit.
+- A quiet database. The pool keeps no idle connections, and expired sign-ins are swept
+  once an hour, so the database can sleep while the server stays awake.
+
+[docs/DEPLOY.md](docs/DEPLOY.md) has the details, the settings and the hour budget.
 
 ## Evaluation
 
@@ -231,22 +338,26 @@ Everything else is in `backend/src/main/resources/application.yml`: the two mode
 questions) and `app.model.grading` (`claude-sonnet-5-5`, which grades short answers and
 names the lectures uploaded before titles existed), and the two study settings above
 under `app.study`. The environment variables `APP_MODEL_GENERATION`
-and `APP_MODEL_GRADING` override the models without a rebuild.
+and `APP_MODEL_GRADING` override the models without a rebuild. `APP_ZONE` names the time
+zone of the study day, such as `America/Los_Angeles`; left blank, the server uses its
+machine's zone.
 
 On start, the server names any lecture uploaded before lectures had titles, with one short
 Claude call each, in the background. Set `TITLE_BACKFILL=false` to skip it.
 
 ## Tests
 
-    mvn -f backend/pom.xml test
+    mvn -f backend/pom.xml verify
     cd frontend && npm install && npm test
 
-267 backend tests and 332 frontend tests. Neither suite calls the Claude API or needs a
-database, so no key is needed to run them.
+557 backend tests and 913 frontend tests (in 54 files) at the last run. Neither suite calls
+the Claude API or needs a database, so no key is needed to run them. `npm run lint` runs
+oxlint over the frontend, and `npm run build` type-checks it and builds the bundle.
 
-Three suites are deliberately not in that number. `PersistenceTest` (17 tests),
-`AccountsIsolationTest` (4 tests) and `SchemaDriftMigrationTest` (4 tests) run against a
-real Postgres, because some things cannot be checked without one:
+Five suites are deliberately not in that number. `PersistenceTest` (32 tests),
+`AccountsIsolationTest` (14), `RefusedRequestsTest` (15), `SchemaDriftMigrationTest` (6)
+and `ReplayRaceTest` (4) run against a real Postgres, 71 tests in all, because some things
+cannot be checked without one:
 
 - `Attempt.createdAt` is non-null.
 - The concept and question lookups really are ordered. The latest-attempt override guard
@@ -260,13 +371,19 @@ real Postgres, because some things cannot be checked without one:
 - A lecture PDF reads back byte for byte.
 - The migrations match a database Hibernate built to V1, including one baselined without
   the PDF table, and leave a database V1 built as it is.
+- Copies of the same answer or mock exam arriving at the same moment end as one row, and
+  every copy gets the saved result back.
+- A request the server has to turn down (an answer too long, blank or of the wrong kind, a
+  verdict change in the wrong state, a mock exam dated before 1970) is a 400 or a 409 with
+  a sentence, never a 500, and stores nothing.
 
-All three are tagged `jpa` and excluded by default, so run them with a database up:
+All five are tagged `jpa` and excluded by default, so run them with a database up:
 
     mvn -f backend/pom.xml test -Dtest.excludedGroups=none -Dgroups=jpa
 
 They use the database in `application.yml` unless `SPRING_DATASOURCE_URL` names another.
-Every test rolls back or drops its own scratch schema, so they leave no rows behind.
+Every test rolls back, drops its own scratch schema, or removes the account and course it
+made, so they leave no rows behind.
 
 GitHub Actions runs four jobs on pushes to the main branches and on pull requests: the
 hermetic backend suite, the JPA suite against a Postgres service container, the frontend
@@ -311,4 +428,23 @@ it back.
 
 A quiz's progress is saved on the account for that course, so it follows me across
 browsers. A retake overwrites the previous run. The quiz still does not record study
-attempts or move review dates.
+attempts or move review dates. The run is saved whole, so the device that saves last wins:
+a quiz taken offline on one device and synced later replaces what another device saved in
+the meantime.
+
+A mock exam in progress lives in that browser's storage, so it stays on the device it was
+started on. Only the finished result goes to the account. Two tabs sitting the same exam
+share one stored run, and the last one to write wins.
+
+"Today" is the server's day, in one time zone for everyone on the server (`APP_ZONE`, set
+to Pacific time on Render). It decides which questions are due, whether an exam is still
+ahead, and when the plan is worked out again, so a student in another zone sees the day
+turn over at midnight Pacific. Under `docker compose` the zone is UTC unless `APP_ZONE` is
+added there.
+
+Nothing can be uploaded with no connection, and the rest of the list under "With no
+connection" needs the server too.
+
+Readiness does not model forgetting. A topic answered right twice in a row stays secure
+however long ago that was; the study plan is what brings it back for review before the
+exam.

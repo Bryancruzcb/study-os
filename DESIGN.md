@@ -31,6 +31,8 @@ The approved mockup is direction A of the 2026-10 makeover preview. The code liv
 | mastery fills | right #2A9E53, weak #DD6630, track #DDD6C7 | #3CCB6C, #F08A5D, #45403A | lecture bars (3:1 on the page and card) |
 | tints 1–6 | soft ground + ink pairs (blue, orange, yellow, teal, pink, green), each over 4.5:1 | the same hues at night | lecture icon chips and course tiles |
 
+The readiness bar uses the mastery fills too, with no colour of its own: secure is the right fill, shaky is stripes of the right fill on the track, weak is the weak fill, and not started is the track.
+
 White text on the green is under 3:1, so the green always carries the dark ink #04260F (6.7:1). Mermaid diagrams are drawn once in fixed colours, so a diagram keeps a white paper background in both themes.
 
 Dark mode: the page follows `prefers-color-scheme` until the toggle in the top bar (and on the sign-in card) picks a theme. The pick is stored in `localStorage` under `studyos.theme`, and `index.html` applies it before the first paint.
@@ -46,6 +48,8 @@ Dark mode: the page follows `prefers-color-scheme` until the toggle in the top b
 - Spacing steps: 4 / 8 / 12 / 16 / 24 / 32 / 48.
 - Radius: 12px for inputs, 20px for cards, 28px for the peach panel, pills fully round.
 - Shadows: one soft shadow (`--shadow-card`) for things that sit on the page: cards and the current pill. A hovered course tile lifts (`--shadow-lift`).
+- Touch: on a coarse pointer (`@media (pointer: coarse)`) the controls a thumb uses often (tabs, the theme toggle, small buttons, the top bar's links, the mock exam's question numbers) are at least 44px. A mouse keeps the tighter sizes.
+- Phone: every screen fits 375px with no sideways scroll, full-height boxes use `dvh`, and the page keeps clear of the safe-area insets.
 
 ## Components
 - Plain React components and one global stylesheet per area (`styles/*.css`), as the app already does. No component library.
@@ -53,6 +57,10 @@ Dark mode: the page follows `prefers-color-scheme` until the toggle in the top b
 - Tabs: a sunken track with the current tab lifted onto a white pill.
 - Icons: Lucide, pasted as inline SVG in `src/icons.tsx`. A lecture's icon comes from the first keyword in its cleaned title (`src/lectures.ts`, about 20 rules, an open book when nothing matches) and its tint from a hash of the filename, so the same file always looks the same.
 - Cards: no cards inside cards. The peach panel holding the white card is the one intentional layer.
+- Readiness: the figure in Fraunces at 40px ("68% ready"), the four-part bar under it, and the same four counts in words beside it, each with its own icon (`circle-check`, `circle-dot`, `refresh-cw`, `circle-dashed`). The bar repeats the words, so it is hidden from screen readers, and the colour is never the only thing that tells the parts apart.
+- Mock exam top bar: sticky while a question scrolls, on the page colour so what passes under it is hidden. It holds the question count, the clock, a bar of how much is answered and Finish exam. The clock is a sunken pill with a clock icon and tabular figures, so it does not shift as it counts; it is a silent timer, and "Five minutes left." and "One minute left." go to a status region instead. On a narrow screen the navigator sits under the question and an icon button in the bar ("All questions") takes the caret there.
+- Connection banner: one calm line above every page, 14px on the sunken colour, that says offline, waking the server or answers waiting to sync, and takes no room while it has nothing to say. A change that could not sync, and the notice that a new version is ready, use the flag wash, an icon and words, with one quiet button (Dismiss, Try again or Reload). What a screen reader hears is a separate, visually hidden status region that is always on the page and leaves the count to the bar.
+- Boot skeleton: `index.html` carries the top bar and the home page's skeleton inside `#root`, so the first paint has the page's shape before any script runs. `shell/BootSkeleton.tsx` renders the same boxes when React takes over, and `BootSkeleton.test.tsx` holds the two together.
 
 ## Motion
 - CSS transitions only, 200–260 ms, ease-out.
