@@ -12,6 +12,8 @@ vi.mock('../api', () => ({
   api: {
     overview: vi.fn(), quiz: vi.fn(), review: vi.fn(), exams: vi.fn(), retire: vi.fn(), restore: vi.fn(),
     quizProgress: vi.fn(), saveQuizProgress: vi.fn(), clearQuizProgress: vi.fn(),
+    // every review in one answer, which marks a quiz when the server cannot be asked about one question
+    reviews: vi.fn(),
   },
 }))
 

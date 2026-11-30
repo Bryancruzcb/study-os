@@ -1,4 +1,4 @@
-import { bannerLine, savedWhen, type BannerFacts } from './wording'
+import { bannerLine, packLine, savedWhen, unsyncedAsk, type BannerFacts } from './wording'
 
 const at = (text: string) => new Date(text).getTime()
 const now = at('2026-11-21T14:30:00')
@@ -42,4 +42,17 @@ test('answers that have not reached the server are counted', () => {
 test('online with a saved copy on screen, the server answered with an error, and the line says that', () => {
   expect(bannerLine(facts({ staleSince: at('2026-11-21T14:05:00') })))
     .toBe('Study OS hit a problem on the server. Showing what was saved today at 2:05 PM.')
+})
+
+test('a saved course says so with the time it was saved, or the day when that was not today', () => {
+  expect(packLine(at('2026-11-21T14:05:00'), now)).toBe('Saved for offline use today at 2:05 PM.')
+  expect(packLine(at('2026-11-17T09:00:00'), now)).toBe('Saved for offline use on Tue, Nov 17.')
+})
+
+test('signing out asks only when something has not synced, and counts the answers', () => {
+  expect(unsyncedAsk(0, 0)).toBeNull()
+  expect(unsyncedAsk(1, 1)).toBe('1 answer has not synced yet. Signing out now deletes it from this device.')
+  expect(unsyncedAsk(2, 23)).toBe('23 answers have not synced yet. Signing out now deletes them from this device.')
+  // a quiz that was cleared offline is a waiting write that carries no answer
+  expect(unsyncedAsk(1, 0)).toBe('A saved change has not synced yet. Signing out now deletes it from this device.')
 })

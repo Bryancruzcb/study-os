@@ -407,6 +407,33 @@
   display: none;
 }
 
+/* the one quiet line under a course that is saved on this device */
+.pack-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 24px 0 0;
+  font-size: 13px;
+  color: var(--ink-dim);
+}
+
+/* Sign out asking about answers that have not synced: under the bar, the question then its two ways on */
+.nav-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.nav-ask p {
+  margin: 0;
+}
+
+.nav-ask:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
 .ingest-alert {
   display: flex;
   flex-wrap: wrap;

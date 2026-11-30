@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
 import { api, type Exam, type QuestionReview, type QuizQuestion } from '../api'
-import { messageOf } from '../errors'
+import { ANSWER_NOT_SAVED, cannotReach, messageOf } from '../errors'
 import Icon from '../icons'
 import { lectureNames, lectureOf, type LectureFor } from '../lectures'
 import { letter } from '../letter'
+import { getConnection, useConnection } from '../offline/connection'
 import { leadExam } from '../plan'
 import { plural } from '../plural'
 import { asked, buildQuiz, byLecture, clearLocalRun, keyText, quizLectures, shuffle, takeLocalRun, tally, topicRows, type QuizAnswer, type QuizRun } from '../quiz'
@@ -14,6 +15,7 @@ import { citation, slideHref } from '../source'
 import { McReview, Why } from './AnswerReview'
 import { Rail, RailTopics } from './QuizRail'
 import { LectureScores, MissedQuestions } from './QuizResults'
+import { useSavedReviews } from './savedReviews'
 
 // the shorter quizzes on offer, each shown only when the chosen lectures hold more questions than it asks
 const LENGTHS = [50, 25, 10]
@@ -22,7 +24,10 @@ const LENGTHS = [50, 25, 10]
    answer the page shows why every option is right or wrong, drawn from the slides, with a diagram
    where one helps. A quiz is practice: nothing here records an attempt or moves a review date. The
    run is saved on the account, so another browser or device picks the quiz up where it stopped.
-   While it runs, a side panel keeps the nearest exam, the score so far and every topic in view. */
+   While it runs, a side panel keeps the nearest exam, the score so far and every topic in view.
+   With no connection the quiz still starts and goes on: the questions and the run come from what
+   this device has saved, each answer is marked from the course's saved reviews, and the run
+   waits in the outbox. */
 export default function QuizPage() {
   const { course } = useOutletContext<CourseContext>()
   const [questions, setQuestions] = useState<QuizQuestion[] | null>(null)
@@ -32,6 +37,11 @@ export default function QuizPage() {
   // the question just taken out of the bank, until Undo or the next move
   const [reported, setReported] = useState<QuizQuestion | null>(null)
   const [reviews, setReviews] = useState<Record<number, QuestionReview>>({})
+  // the missed questions whose review could not be had, so each says so instead of loading for ever
+  const [unavailable, setUnavailable] = useState<ReadonlySet<number>>(new Set())
+  // taking a question out of the bank is a change the server has to make now
+  const online = useConnection() === 'online'
+  const savedReview = useSavedReviews(course.id)
   // the answered question kept on screen until Next question; null shows the next unanswered one
   const [showing, setShowing] = useState<number | null>(null)
   // the short answer whose key is showing, waiting to be marked right or wrong
@@ -118,20 +128,41 @@ export default function QuizPage() {
     }
   }
 
+  // A question's review: the server's while it can be asked, the course's saved reviews when it
+  // cannot be reached. While the app is not online the server is not tried at all, so an answer
+  // is never held up by a request that will not be answered
+  const fetchReview = useCallback(async (id: number): Promise<QuestionReview> => {
+    let failed: unknown = new Error(ANSWER_NOT_SAVED)
+    if (getConnection() === 'online') {
+      try {
+        return await api.review(id)
+      } catch (e) {
+        if (!cannotReach(e)) throw e
+        failed = e
+      }
+    }
+    const kept = await savedReview(id)
+    if (!kept) throw failed
+    return kept
+  }, [savedReview])
+
   async function reviewOf(id: number): Promise<QuestionReview> {
     const cached = reviews[id]
     if (cached) return cached
-    const review = await api.review(id)
+    const review = await fetchReview(id)
     setReviews(r => ({ ...r, [id]: review }))
     return review
   }
 
   // the results page opens missed questions one at a time, and none of them should wait on another
   const loadReview = useCallback((id: number) => {
-    api.review(id)
+    fetchReview(id)
       .then(review => setReviews(r => ({ ...r, [id]: review })))
-      .catch(e => setError(messageOf(e)))
-  }, [])
+      .catch(e => {
+        setError(messageOf(e))
+        setUnavailable(gone => new Set(gone).add(id))
+      })
+  }, [fetchReview])
 
   function answered(q: QuizQuestion, answer: QuizAnswer): QuizRun | null {
     return run && { ...run, answers: { ...run.answers, [q.id]: answer } }
@@ -270,7 +301,7 @@ export default function QuizPage() {
       {reported && (
         <p className="quiz-reported" role="status">
           <span>Took “{reported.prompt}” out of your bank, so it won’t come up again.</span>
-          <button className="btn btn--ghost btn--micro" disabled={busy} onClick={undoReport}>Undo</button>
+          <button className="btn btn--ghost btn--micro" disabled={busy || !online} onClick={undoReport}>Undo</button>
         </p>
       )}
       {questions === null && !error && (
@@ -359,19 +390,21 @@ export default function QuizPage() {
             </article>
 
             <div className="quiz-actions">
-              <button className="btn btn--secondary" disabled={busy} onClick={() => report(onScreen)}>
+              <button className="btn btn--secondary" disabled={busy || !online}
+                aria-describedby={online ? undefined : 'quiz-report-why'} onClick={() => report(onScreen)}>
                 <Icon name="flag" size={16} />Report question
               </button>
               {mcAnswered && (
                 <button className="btn" disabled={busy} onClick={nextQuestion}>{current === null ? 'See results' : 'Next question'}</button>
               )}
             </div>
+            {!online && <p className="quiz-needs" id="quiz-report-why">Reporting a question needs a connection.</p>}
           </div>
         </div>
       )}
 
       {results && run && (
-        <Summary run={run} quiz={quiz} lectureFor={lectureFor} reviews={reviews} loadReview={loadReview} landing={takeLanding}
+        <Summary run={run} quiz={quiz} lectureFor={lectureFor} reviews={reviews} unavailable={unavailable} loadReview={loadReview} landing={takeLanding}
           onRetake={ids => start(shuffle(ids))} onNew={newQuiz} />
       )}
     </div>
@@ -481,11 +514,13 @@ function conceptIdsFor(questions: readonly QuizQuestion[], picked: Set<number>):
 
 /* How the quiz went: the score, each lecture weakest first, and the missed questions to look back
    on, with a way to retake just those. */
-function Summary({ run, quiz, lectureFor, reviews, loadReview, landing, onRetake, onNew }: {
+function Summary({ run, quiz, lectureFor, reviews, unavailable, loadReview, landing, onRetake, onNew }: {
   run: QuizRun
   quiz: QuizQuestion[]
   lectureFor: LectureFor
   reviews: Record<number, QuestionReview>
+  /* the questions whose review could not be had */
+  unavailable: ReadonlySet<number>
   loadReview: (id: number) => void
   landing: (el: HTMLElement | null) => void
   onRetake: (ids: number[]) => void
@@ -509,7 +544,7 @@ function Summary({ run, quiz, lectureFor, reviews, loadReview, landing, onRetake
       {left > 0 && <p className="empty">Ended with {plural(left, 'question')} unanswered, which the score leaves out.</p>}
       <LectureScores scores={lectures} lectureFor={lectureFor} />
       <MissedQuestions missed={missed} answers={run.answers} lectureFor={lectureFor}
-        reviewOf={id => reviews[id]} loadReview={loadReview} />
+        reviewOf={id => reviews[id] ?? (unavailable.has(id) ? null : undefined)} loadReview={loadReview} />
       <div className="actions">
         {missed.length > 0 && (
           <button className="btn" onClick={() => onRetake(missed.map(q => q.id))}>

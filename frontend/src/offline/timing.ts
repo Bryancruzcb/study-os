@@ -27,5 +27,12 @@ export const STALE_RETRY_MS = 30_000
 export const BANNER_SETTLE_MS = 500
 /* the banner reads the clock this often, so "saved today" stays true past midnight */
 export const BANNER_CLOCK_MS = 60_000
+/* a course's saved pack is fetched again once it is this old */
+export const PACK_MAX_AGE_MS = 60 * 60_000
+/* a pack starts this long after a course is opened, so the page's own requests go first and a
+   course passed through on the way to another is not fetched at all */
+export const PACK_SETTLE_MS = 2_000
+/* one read of a pack: every question's review in one answer can be large on a slow phone */
+export const PACK_READ_TIMEOUT_MS = 60_000
 /* a tab left open asks for a newer build at most this often, when it comes back into view */
 export const UPDATE_CHECK_MS = 60 * 60_000

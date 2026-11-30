@@ -1,4 +1,4 @@
-import { failureKind } from '../errors'
+import { cannotReach as unreachable, failureKind } from '../errors'
 import type { Store } from './store'
 
 /* The policy for a read whose answer is saved:
@@ -44,12 +44,6 @@ export interface ReadDeps {
 /* every key of one account starts with this, so signing out can clear exactly that account */
 export const userPrefix = (user: string) => `u:${encodeURIComponent(user)}:`
 export const savedKey = (user: string, key: string) => `${userPrefix(user)}read:${key}`
-
-/* the failures that leave a saved copy worth showing */
-function unreachable(e: unknown): boolean {
-  const kind = failureKind(e)
-  return kind === 'offline' || kind === 'waking' || kind === 'server'
-}
 
 /* answers are JSON, so their text is their identity */
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)

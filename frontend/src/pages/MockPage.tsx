@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 import { api, type Exam, type MockExam, type MockSaveOutcome, type QuestionReview, type QuizQuestion } from '../api'
 import { getUser, onAuthChange } from '../auth'
-import { messageOf } from '../errors'
+import { NOT_SAVED, messageOf } from '../errors'
 import { lectureNames, lectureOf, type LectureFor } from '../lectures'
 import {
   byQuestion, caughtUp, chosenExam, CLOCK_TICK_MS, deadlineOf, drawMock, examPool, finishedRun, markMock, movedTo,
@@ -202,14 +202,19 @@ function MockDesk({ courseId, courseName, questions, exams }: {
     // the keys are fetched before the clock starts, so an exam never begins that cannot be marked
     api.reviews(courseId)
       .then(list => {
+        const keys = byQuestion(list)
+        // The questions and their keys can have been saved at different times. A question whose
+        // key is not in hand could not be marked, so the exam does not ask it
+        const order = drawMock(questions.filter(q => keys.has(q.id)), exam.lectureIds, count)
+        if (order.length === 0) throw new Error(NOT_SAVED)
         const begun = Date.now()
         sent.current = null
-        setReviews(byQuestion(list))
+        setReviews(keys)
         setKeysError(null)
         setHandover(NOT_HANDED)
         setAsking(false)
         setNow(begun)
-        setRun(newRun(crypto.randomUUID(), exam.id, drawMock(questions, exam.lectureIds, count), minutes, begun))
+        setRun(newRun(crypto.randomUUID(), exam.id, order, minutes, begun))
       })
       .catch(e => setError(messageOf(e)))
       .finally(() => {

@@ -1,9 +1,12 @@
 import { useState, type ReactNode } from 'react'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Navigate, Route, Routes, useOutletContext } from 'react-router-dom'
 import { vi } from 'vitest'
 import { api } from '../api'
+import { setUser } from '../auth'
+import { getOpenCourse, packKey, packer, resetPacks } from '../offline/pack'
+import { memoryStore, getStore, setStore } from '../offline/store'
 import CourseLayout, { type CourseContext } from './CourseLayout'
 import { UploadQueueProvider } from './UploadQueue'
 
@@ -168,4 +171,42 @@ test('Edit course renames the course, and the head shows the new name and term',
   expect(api.updateCourse).toHaveBeenCalledWith(2, 'Operating Systems', 'Spring 2027')
   expect(await screen.findByRole('heading', { level: 1, name: 'Operating Systems' })).toBeInTheDocument()
   expect(screen.getByText('Spring 2027 · 248 concepts · 844 questions')).toBeInTheDocument()
+})
+
+describe('saved for offline use', () => {
+  const open = { id: 2, concepts: 248, questions: 844 }
+
+  test('the shell says which course is on screen, with the counts that change when its bank does, and takes it back on leaving', async () => {
+    const { unmount } = renderAt('/courses/2/study')
+    await screen.findByText('study page')
+    expect(getOpenCourse()).toEqual(open)
+
+    unmount()
+    expect(getOpenCourse()).toBeNull()
+  })
+
+  test('a course that does not exist is not one to save', async () => {
+    renderAt('/courses/99/study')
+    await screen.findByRole('alert')
+    expect(getOpenCourse()).toBeNull()
+  })
+
+  test('one quiet line says the course is saved and when, and a course that is not saved says nothing', async () => {
+    setStore(memoryStore())
+    setUser('bryan')
+    const savedAt = new Date()
+    savedAt.setHours(14, 5, 0, 0)
+    await getStore().set(packKey('bryan', 2), { savedAt: savedAt.getTime(), concepts: 248, questions: 844 })
+    renderAt('/courses/2/study')
+    await screen.findByText('study page')
+    expect(screen.queryByText(/Saved for offline use/)).not.toBeInTheDocument()
+
+    // offline/sync.ts looks at the open course's pack; here the test does, and the pack is not due
+    await act(async () => { await packer.ensure(open) })
+
+    expect(screen.getByText('Saved for offline use today at 2:05 PM.')).toBeInTheDocument()
+    act(() => resetPacks())
+    expect(screen.queryByText(/Saved for offline use/)).not.toBeInTheDocument()
+    setUser(null)
+  })
 })

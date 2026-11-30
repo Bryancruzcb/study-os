@@ -96,6 +96,20 @@ export async function saveCopy<T>(key: string, value: T): Promise<void> {
   await getStore().set(savedKey(user, key), { value, savedAt: Date.now() } satisfies Saved<T>)
 }
 
+/* Changes the saved answer to `key` in one step, and dates it now: the page knows something the
+   copy does not (a topic was just answered), and an older request still on its way must not put
+   the old answer back. `change` must be a calculation. With nothing saved, nothing happens. */
+export async function changeCopy<T>(key: string, change: (value: T) => T): Promise<void> {
+  const user = getUser()
+  if (user === null) return
+  const storeKey = savedKey(user, key)
+  const store = getStore()
+  // the read comes first so a key with nothing saved is not created by the update
+  if ((await store.get<Saved<T>>(storeKey)) === undefined) return
+  const savedAt = Date.now()
+  await store.update<Saved<T> | undefined>(storeKey, old => (old ? { value: change(old.value), savedAt } : old))
+}
+
 export async function dropCopy(key: string): Promise<void> {
   const user = getUser()
   if (user !== null) await getStore().delete(savedKey(user, key))

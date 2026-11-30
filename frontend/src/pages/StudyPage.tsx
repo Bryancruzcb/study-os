@@ -1,62 +1,36 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useOutletContext } from 'react-router-dom'
-import { api, type AnsweredAttempt, type Attempt, type QuestionReview, type StudyQuestion } from '../api'
-import { messageOf } from '../errors'
+import { api, type AnsweredAttempt, type Attempt, type QuestionReview, type StudyAnswer, type StudyQuestion } from '../api'
+import { ANSWER_NOT_SAVED, NOT_SAVED, cannotReach, messageOf } from '../errors'
 import Icon from '../icons'
 import { lectureOf, listedLectureNames } from '../lectures'
 import { letter } from '../letter'
+import { useConnection } from '../offline/connection'
+import { answerWrite } from '../offline/keys'
+import { useOutbox } from '../offline/outbox'
 import type { CourseContext } from '../shell/CourseLayout'
 import Loading, { SkBlock, SkLine } from '../shell/Loading'
+import { markedHere, stillOpen, unanswered, unsent, withAttempt, withSettled, type AnsweredCard, type Card, type Mark, type Visit } from '../study'
 import { McReview, Verdict, Why } from './AnswerReview'
 import QuestionHead from './QuestionHead'
+import { useSavedReviews } from './savedReviews'
 
-/* a question as this visit met it: what was asked and, once answered, how it went */
-interface Card {
-  question: StudyQuestion
-  attempt: Attempt | null
-  // the key the answer came back with, which stands in when the review fails to load
-  answerKey: string | null
-  // the option clicked, marked "Your answer" among the options
-  picked: number | null
-  // the short answer as it was sent
-  submitted: string
+/* what an answer comes to: what it changes on the card, and whether the server has it yet */
+interface Settled {
+  change: Partial<Card>
+  reached: boolean
 }
 
-type AnsweredCard = Card & { attempt: Attempt }
-
-/* The visit so far, for one course: the questions answered and moved on from, oldest
-   first, then the one on the table, or none once the queue has run out. */
-interface Visit {
-  courseId: number
-  answered: AnsweredCard[]
-  live: Card | null
-  done: boolean
-}
-
-const unanswered = (question: StudyQuestion): Card =>
-  ({ question, attempt: null, answerKey: null, picked: null, submitted: '' })
-
-/* the visit with one card's attempt replaced: an answered card's, or the question on the
-   table's when `card` is null */
-function withAttempt(visit: Visit, card: number | null, attempt: Attempt): Visit {
-  if (card === null) return visit.live ? { ...visit, live: { ...visit.live, attempt } } : visit
-  return { ...visit, answered: visit.answered.map((c, i) => (i === card ? { ...c, attempt } : c)) }
-}
-
-/* Whether an answered card's verdict can still change. The backend only overrides or
-   self-grades a concept's most recent attempt, the only one whose schedule change it can
-   still undo, so answering the same concept again later in the visit makes this one final. */
-function stillOpen(visit: Visit, card: number): boolean {
-  const concept = visit.answered[card].question.conceptId
-  const answeredAgain = visit.answered.slice(card + 1).some(c => c.question.conceptId === concept)
-    || (visit.live?.attempt != null && visit.live.question.conceptId === concept)
-  return !answeredAgain
+/* the next question and, when it came from what is saved, how many are left there */
+interface Asked {
+  question: StudyQuestion | null
+  savedLeft: number | null
 }
 
 export default function StudyPage() {
   const { course, refresh, slot } = useOutletContext<CourseContext>()
-  const [visit, setVisit] = useState<Visit>({ courseId: course.id, answered: [], live: null, done: false })
+  const [visit, setVisit] = useState<Visit>({ courseId: course.id, answered: [], live: null, done: false, fromSaved: false })
   // the answered card on screen while looking back; null is the question on the table
   const [back, setBack] = useState<number | null>(null)
   const [text, setText] = useState('')
@@ -79,6 +53,19 @@ export default function StudyPage() {
     return () => { current = false }
   }, [course.id, course.name])
   const lectureFor = (q: StudyQuestion) => lectureOf(q, names, course.name)
+  // Without the server, and while answers given without it are still on their way there, the
+  // page works from what this device has saved: the next question comes from the saved queue,
+  // and every answer is marked here and goes through the outbox. The server asked now would
+  // hand back topics it does not know were answered
+  const connection = useConnection()
+  const unsynced = useOutbox().kinds[answerWrite.kind] ?? 0
+  const saved = connection !== 'online' || unsynced > 0
+  // the same fact for a call that started before the render that changed it
+  const savedNow = useRef(saved)
+  useEffect(() => { savedNow.current = saved }, [saved])
+  const savedReview = useSavedReviews(course.id)
+  // how many questions the saved queue still holds, for the head's figure while the overview cannot move
+  const [savedLeft, setSavedLeft] = useState<number | null>(null)
   // what was due when the visit started, so the bar has a whole to fill against
   const [startOfVisit] = useState(course.dueToday)
   // grading unmounts the control the caret sat on; the verdict line takes it, so the next Tab
@@ -137,8 +124,33 @@ export default function StudyPage() {
     }
   }, [])
 
+  // The saved queue's next question that this device can also mark. A course that was never
+  // saved, or whose answers were not, has nothing to work from
+  const askSaved = useCallback(async (): Promise<Asked> => {
+    const queue = await api.studyQueue(course.id)
+    if (queue === null) throw new Error(NOT_SAVED)
+    for (const question of queue.questions) {
+      if (await savedReview(question.id)) return { question, savedLeft: queue.questions.length }
+    }
+    if (queue.questions.length > 0) throw new Error(NOT_SAVED)
+    return { question: null, savedLeft: 0 }
+  }, [course.id, savedReview])
+
+  const ask = useCallback(async (): Promise<Asked> => {
+    if (savedNow.current) return askSaved()
+    try {
+      return { question: await api.next(course.id), savedLeft: null }
+    } catch (e) {
+      // the server could not be reached for this one: the saved queue stands in, and with
+      // nothing saved the failure is what the page says
+      if (!cannotReach(e)) throw e
+      return askSaved().catch(() => { throw e })
+    }
+  }, [course.id, askSaved])
+
   const load = useCallback(() => run(async () => {
-    const q = await api.next(course.id)
+    const { question: q, savedLeft: left } = await ask()
+    setSavedLeft(left)
     // the question just left joins what can be looked back on, unless the visit belongs to
     // another course: this page stays mounted when the history moves between two courses
     setVisit(v => ({
@@ -148,9 +160,10 @@ export default function StudyPage() {
         : v.answered,
       live: q ? unanswered(q) : null,
       done: q === null,
+      fromSaved: left !== null,
     }))
     setBack(null)
-  }), [run, course.id])
+  }), [run, course.id, ask])
 
   useEffect(() => {
     // the mount load goes through run() on purpose, to share the single-flight guard with
@@ -159,6 +172,27 @@ export default function StudyPage() {
     // oxlint-disable-next-line react/set-state-in-effect
     load()
   }, [load])
+
+  // The page moves between the server and what is saved without losing its place: a question
+  // on the table stays there, and so does everything answered. With no question on the table it
+  // asks again where it now can, except that an empty queue the server reported stays empty
+  const hasLive = visit.live !== null
+  const emptied = visit.done && !visit.fromSaved
+  const wasSaved = useRef(saved)
+  useEffect(() => {
+    if (wasSaved.current === saved) return
+    wasSaved.current = saved
+    if (saved) {
+      void api.studyQueue(course.id).then(queue => setSavedLeft(queue ? queue.questions.length : null), () => undefined)
+    } else {
+      // every answer has reached the server, so the head's figure is the server's again
+      void refresh()
+    }
+    // the connection is the outside system this follows; load() shares run()'s single-flight
+    // guard with every other call, as the mount load does
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (!hasLive && !(saved && emptied)) load()
+  }, [saved, hasLive, emptied, course.id, refresh, load])
 
   function next() {
     wantFirst.current = true
@@ -173,22 +207,14 @@ export default function StudyPage() {
   // every verdict moves the concept out of today's queue, so the head figure is stale after
   // one. `card` is the answered card being changed, or null for the question on the table
   function saveAttempt(call: () => Promise<Attempt>, card: number | null = null) {
+    const concept = (card === null ? visit.live : visit.answered[card])?.question.conceptId
     return run(async () => {
-      const saved = await call()
-      setVisit(v => withAttempt(v, card, saved))
+      const changed = await call()
+      setVisit(v => withAttempt(v, card, changed))
       wantBand.current = true
+      // a pending answer that just got its grade has now moved its topic's review date
+      if (concept !== undefined && changed.verdict !== 'PENDING') await api.leaveQueue(course.id, concept)
       await refresh()
-    })
-  }
-
-  // the review is fetched before the verdict shows, so the answer arrives whole rather than
-  // growing its options and its explanation a moment later under the caret
-  function submitAnswer(questionId: number, call: () => Promise<AnsweredAttempt>) {
-    return saveAttempt(async () => {
-      const result = await call()
-      updateLive({ answerKey: result.answerKey })
-      await loadReview(questionId)
-      return result
     })
   }
 
@@ -205,11 +231,61 @@ export default function StudyPage() {
     }
   }
 
+  // An answer the server marks. The review is fetched before the verdict shows, so the answer
+  // arrives whole rather than growing its options and its explanation a moment later under
+  // the caret
+  async function markOnServer(question: StudyQuestion, result: AnsweredAttempt, card: Partial<Card>): Promise<Settled> {
+    // the saved queue lets the topic go too, so it is still true the next time there is no connection
+    if (result.verdict !== 'PENDING') await api.leaveQueue(course.id, question.conceptId)
+    await loadReview(question.id)
+    return { change: { ...card, attempt: result, answerKey: result.answerKey, marking: false }, reached: true }
+  }
+
+  // An answer this device marks: a pick against the saved key, a written answer by the student's
+  // own mark once the model answer has been shown. It goes into the outbox, and the card hears
+  // when the server has taken it
+  async function markHere(question: StudyQuestion, body: StudyAnswer, card: Partial<Card>): Promise<Settled> {
+    const review = await savedReview(question.id)
+    if (!review) throw new Error(ANSWER_NOT_SAVED)
+    setReviews(r => ({ ...r, [question.id]: review }))
+    const correct = markedHere(body, review)
+    if (correct === null) return { change: { ...card, marking: true }, reached: false }
+    const queued = await api.queueAnswer(course.id, question.conceptId, body)
+    void queued.settled.then(outcome => setVisit(v => withSettled(v, queued.clientId, outcome)))
+    setSavedLeft(left => (left === null ? null : Math.max(0, left - 1)))
+    return { change: { ...card, attempt: unsent(correct), clientId: queued.clientId, marking: false }, reached: false }
+  }
+
+  // One answer to the question on the table, sent to the server when it can be reached. A POST
+  // that gets no answer may still have been recorded, so the same answer is then marked here
+  // and queued: api.ts sends it under the id the POST carried, and the server keeps one of them
+  async function answer(question: StudyQuestion, body: StudyAnswer, card: Partial<Card>): Promise<Settled> {
+    if (savedNow.current) return markHere(question, body, card)
+    let result: AnsweredAttempt
+    try {
+      result = await api.answer(body)
+    } catch (e) {
+      if (!cannotReach(e)) throw e
+      // with nothing saved to mark it by, the failure is what the page says
+      return markHere(question, body, card).catch(() => { throw e })
+    }
+    return markOnServer(question, result, card)
+  }
+
+  // every answer, pick or text or own mark, lands on the question on the table through here
+  function settle(work: () => Promise<Settled>) {
+    return run(async () => {
+      const { change, reached } = await work()
+      updateLive(change)
+      wantBand.current = true
+      if (reached) await refresh()
+    })
+  }
+
   function answerMc(index: number) {
     if (!live) return
     const question = live.question
-    updateLive({ picked: index })
-    submitAnswer(question.id, () => api.answer({ questionId: question.id, answerIndex: index }))
+    settle(() => answer(question, { questionId: question.id, answerIndex: index }, { picked: index }))
   }
 
   function answerShort() {
@@ -217,13 +293,19 @@ export default function StudyPage() {
     const question = live.question
     // trimmed on the way out for the same reason Submit is gated on the trim: the
     // padding is not part of the answer and it is billed and stored either way
-    const answer = text.trim()
-    submitAnswer(question.id, async () => {
-      const a = await api.answer({ questionId: question.id, answerText: answer })
-      updateLive({ submitted: answer })
+    const written = text.trim()
+    settle(async () => {
+      const settled = await answer(question, { questionId: question.id, answerText: written }, { submitted: written })
       setText('')
-      return a
+      return settled
     })
+  }
+
+  // the student's own mark of a written answer whose model answer is showing
+  function markOwn(correct: boolean) {
+    if (!live) return
+    const { question, submitted } = live
+    settle(() => answer(question, { questionId: question.id, answerText: submitted, selfCorrect: correct }, {}))
   }
 
   // the visit's positions: every answered card, then the question on the table or the
@@ -239,7 +321,7 @@ export default function StudyPage() {
     setBack(to === total - 1 ? null : to)
   }
 
-  const left = course.dueToday
+  const left = saved && savedLeft !== null ? savedLeft : course.dueToday
   const fill = startOfVisit === 0 ? null : Math.max(0, Math.min(100, Math.round((1 - left / startOfVisit) * 100)))
 
   return (
@@ -266,7 +348,7 @@ export default function StudyPage() {
           <QuestionHead question={past.card.question} lecture={lectureFor(past.card.question)} landing={takeLanding} />
           {stillOpen(visit, past.index) ? (
             <Outcome card={past.card} lecture={lectureFor(past.card.question)} review={reviews[past.card.question.id]} band={band} actions={
-              <Changes attempt={past.card.attempt} submitting={submitting}
+              <Changes attempt={past.card.attempt} refused={past.card.refused} submitting={submitting}
                 save={call => saveAttempt(call, past.index)} />
             } />
           ) : (
@@ -289,7 +371,9 @@ export default function StudyPage() {
       )}
       {back === null && visit.done && (
         <div className="qcard-big">
-          <p className="empty" tabIndex={-1} ref={takeLanding}>Nothing due. Come back tomorrow.</p>
+          <p className="empty" tabIndex={-1} ref={takeLanding}>
+            {visit.fromSaved ? 'Nothing else is due in what this device has saved.' : 'Nothing due. Come back tomorrow.'}
+          </p>
           <Link className="btn btn--ghost" to="../bank">Open the bank</Link>
         </div>
       )}
@@ -305,7 +389,11 @@ export default function StudyPage() {
               ))}
             </div>
           )}
-          {live.question.type === 'SHORT_ANSWER' && !attempt && (
+          {live.question.type === 'SHORT_ANSWER' && !attempt && live.marking && (
+            <OwnMark card={live} lecture={lectureFor(live.question)} review={reviews[live.question.id]} band={band}
+              submitting={submitting} onMark={markOwn} />
+          )}
+          {live.question.type === 'SHORT_ANSWER' && !attempt && !live.marking && (
             <div className="short-answer">
               <textarea className="textarea" aria-label="Your answer" value={text}
                 disabled={submitting} onChange={e => setText(e.target.value)} />
@@ -315,7 +403,7 @@ export default function StudyPage() {
           )}
           {attempt && (
             <Outcome card={{ ...live, attempt }} lecture={lectureFor(live.question)} review={reviews[live.question.id]} band={band} actions={
-              <Changes attempt={attempt} submitting={submitting} save={call => saveAttempt(call)}>
+              <Changes attempt={attempt} refused={live.refused} submitting={submitting} save={call => saveAttempt(call)}>
                 <button className="btn" disabled={submitting} onClick={next}>Next question</button>
               </Changes>
             } />
@@ -378,26 +466,79 @@ function Outcome({ card, lecture, review, band, actions, final = false }: {
   )
 }
 
+/* A written answer the server cannot grade right now, beside the model answer and what a right
+   answer needs, as the quiz shows one: the student says how it went. */
+function OwnMark({ card, lecture, review, band, submitting, onMark }: {
+  card: Card
+  lecture: string | null
+  review: QuestionReview | undefined
+  band: Ref<HTMLDivElement>
+  submitting: boolean
+  onMark: (correct: boolean) => void
+}) {
+  return (
+    <>
+      {card.submitted && <p className="your-answer">{card.submitted}</p>}
+      <div ref={band} tabIndex={-1} className="quiz-key">
+        <p className="answer-key"><span>Model answer</span>{review?.modelAnswer ?? 'No model answer.'}</p>
+        {review?.rubric && (
+          <div className="answer-key">
+            <span>What a right answer needs</span>
+            <p className="quiz-rubric">{review.rubric}</p>
+          </div>
+        )}
+        {review && <Why question={card.question} lecture={lecture} review={review} />}
+        <div className="actions">
+          <button className="btn btn--secondary" disabled={submitting} onClick={() => onMark(true)}>I got it right</button>
+          <button className="btn btn--secondary" disabled={submitting} onClick={() => onMark(false)}>I got it wrong</button>
+        </div>
+      </div>
+    </>
+  )
+}
+
 /* the controls that change a verdict: reverse an automatic grade, or grade a pending one
-   yourself. The question on the table adds its way on to the next one */
-function Changes({ attempt, submitting, save, children }: {
-  attempt: Attempt
+   yourself. The question on the table adds its way on to the next one. An answer this device
+   marked has no attempt on the server to change yet, so its control is off and says why. */
+function Changes({ attempt, refused, submitting, save, children }: {
+  attempt: Mark
+  /* why the server turned the answer down, when it did */
+  refused: string | null
   submitting: boolean
   save: (call: () => Promise<Attempt>) => void
   children?: ReactNode
 }) {
+  const why = useId()
+  if (attempt.id === null) {
+    return (
+      <>
+        <div className="actions">
+          <button className="btn btn--secondary" disabled aria-describedby={why}>
+            {attempt.verdict === 'INCORRECT' ? 'I was actually right' : 'I was actually wrong'}
+          </button>
+          {children}
+        </div>
+        <p className="verdict-note" id={why}>
+          {refused === null
+            ? 'This answer has not synced yet. You can change its verdict once it has.'
+            : `Study OS could not sync this answer, so there is no verdict to change. ${refused}`}
+        </p>
+      </>
+    )
+  }
+  const { id } = attempt
   return attempt.verdict === 'PENDING' ? (
     <div className="actions">
       <button className="btn btn--secondary" disabled={submitting}
-        onClick={() => save(() => api.selfGrade(attempt.id, true))}>I got it right</button>
+        onClick={() => save(() => api.selfGrade(id, true))}>I got it right</button>
       <button className="btn btn--secondary" disabled={submitting}
-        onClick={() => save(() => api.selfGrade(attempt.id, false))}>I got it wrong</button>
+        onClick={() => save(() => api.selfGrade(id, false))}>I got it wrong</button>
       {children}
     </div>
   ) : (
     <div className="actions">
       <button className="btn btn--secondary" disabled={submitting}
-        onClick={() => save(() => api.override(attempt.id))}>
+        onClick={() => save(() => api.override(id))}>
         {attempt.verdict === 'INCORRECT' ? 'I was actually right' : 'I was actually wrong'}
       </button>
       {children}

@@ -35,24 +35,17 @@ export function outcomeOfStatus(status: number): Outcome {
 }
 
 let connection: Connection = typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'online'
-// how many times the connection has come back, for pages that load again when it does
-let reconnects = 0
 const listeners = new Set<() => void>()
 
 function apply(event: ConnectionEvent) {
   const next = nextConnection(connection, event)
   if (next === connection) return
   connection = next
-  if (next === 'online') reconnects += 1
   listeners.forEach(listener => listener())
 }
 
 export function getConnection(): Connection {
   return connection
-}
-
-export function getReconnects(): number {
-  return reconnects
 }
 
 export function onConnectionChange(listener: () => void): () => void {
@@ -67,12 +60,6 @@ export function reportOutcome(outcome: Outcome): void {
 
 export function useConnection(): Connection {
   return useSyncExternalStore(onConnectionChange, getConnection)
-}
-
-/* A number that goes up each time the connection comes back. A page puts it in the dependencies
-   of the effect that loads its data, so the load runs again once the server can answer. */
-export function useReconnects(): number {
-  return useSyncExternalStore(onConnectionChange, getReconnects)
 }
 
 /* true once the cell is online, false when it is still not after `patienceMs` */
@@ -91,7 +78,7 @@ export function untilOnline(patienceMs: number): Promise<boolean> {
 
 /* GET /api/ping: public and database-free, so it answers as soon as the service is up. Anything
    but a 2xx here means the service is not serving yet. */
-export async function pingServer(): Promise<Outcome> {
+async function pingServer(): Promise<Outcome> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), PING_TIMEOUT_MS)
   try {

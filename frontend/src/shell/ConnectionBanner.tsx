@@ -5,22 +5,13 @@ import { outbox, useOutbox } from '../offline/outbox'
 import { useStaleSince } from '../offline/saved'
 import { BANNER_CLOCK_MS, BANNER_SETTLE_MS } from '../offline/timing'
 import { bannerLine } from '../offline/wording'
+import { useNow } from './now'
 
 /* the icon repeats what the words say, so the line never rests on colour or shape alone */
 function iconFor(connection: Connection, stale: boolean): IconName {
   if (connection === 'offline') return 'wifi-off'
   if (connection === 'waking') return 'clock'
   return stale ? 'triangle-alert' : 'refresh-cw'
-}
-
-/* the time, read when the banner mounts and on a slow tick after, so rendering never reads the clock */
-function useNow(): number {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), BANNER_CLOCK_MS)
-    return () => clearInterval(timer)
-  }, [])
-  return now
 }
 
 /* The line stays hidden until it has had something to say for `ms`, so a request that fails and
@@ -47,7 +38,7 @@ export default function ConnectionBanner() {
   const connection = useConnection()
   const { answers, stalled, dropped } = useOutbox()
   const staleSince = useStaleSince()
-  const now = useNow()
+  const now = useNow(BANNER_CLOCK_MS)
   const line = useSettled(bannerLine({ connection, answers, stalled, staleSince, now }), BANNER_SETTLE_MS)
 
   return (

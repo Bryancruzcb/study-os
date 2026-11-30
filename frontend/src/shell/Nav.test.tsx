@@ -1,9 +1,11 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { vi } from 'vitest'
+import { afterEach, beforeEach, vi } from 'vitest'
 import { api } from '../api'
 import { getUser, setUser } from '../auth'
+import { reportOutcome } from '../offline/connection'
+import { outbox } from '../offline/outbox'
 import { getStore, memoryStore, setStore } from '../offline/store'
 import Nav from './Nav'
 
@@ -62,4 +64,90 @@ test('signing out takes what was saved for the account off this browser, and lea
   await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
 
   await waitFor(async () => expect(await getStore().keys()).toEqual(['u:ana:read:/api/courses/overview']))
+})
+
+describe('signing out with answers that have not synced', () => {
+  // bryan answered with no connection, so the answers are still in this browser's outbox
+  async function waiting(answers: number) {
+    for (let n = 0; n < answers; n++) {
+      await outbox.enqueue({ kind: 'nav-test-answer', method: 'POST', path: '/api/study/answer', body: { n } })
+    }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setStore(memoryStore())
+    setUser('bryan')
+    reportOutcome('unreachable')
+    outbox.register('nav-test-answer', { what: 'an answer' })
+  })
+
+  afterEach(async () => {
+    setUser(null)
+    await outbox.reload()
+    reportOutcome('answered')
+  })
+
+  test('asks first, saying how many, and does not sign out yet', async () => {
+    await waiting(3)
+    at('/courses/2/study')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    const ask = screen.getByRole('group', { name: '3 answers have not synced yet. Signing out now deletes them from this device.' })
+    expect(ask).toHaveFocus()
+    expect(api.auth.logout).not.toHaveBeenCalled()
+    expect(getUser()).toBe('bryan')
+  })
+
+  test('staying keeps the account signed in and every answer where it was', async () => {
+    await waiting(2)
+    at('/')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    await userEvent.click(screen.getByRole('button', { name: 'Stay signed in' }))
+
+    expect(screen.queryByRole('group')).not.toBeInTheDocument()
+    expect(api.auth.logout).not.toHaveBeenCalled()
+    expect(getUser()).toBe('bryan')
+    expect(await getStore().get('u:bryan:outbox')).toHaveLength(2)
+    expect(outbox.getState().writes).toBe(2)
+  })
+
+  test('signing out anyway signs out and takes them off this browser', async () => {
+    await waiting(1)
+    at('/')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(screen.getByRole('group')).toHaveTextContent('1 answer has not synced yet. Signing out now deletes it from this device.')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out anyway' }))
+
+    expect(api.auth.logout).toHaveBeenCalled()
+    await waitFor(() => expect(getUser()).toBeNull())
+    await waitFor(async () => expect(await getStore().keys()).toEqual([]))
+  })
+
+  test('answers that sync while it asks take the question away', async () => {
+    await waiting(1)
+    at('/')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(screen.getByRole('group')).toBeInTheDocument()
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(null, { status: 204 })))
+    reportOutcome('answered')
+    await outbox.drain()
+    vi.unstubAllGlobals()
+
+    await waitFor(() => expect(screen.queryByRole('group')).not.toBeInTheDocument())
+    expect(getUser()).toBe('bryan')
+  })
+
+  test('with nothing waiting, Sign out signs out at once', async () => {
+    at('/')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(screen.queryByRole('group')).not.toBeInTheDocument()
+    expect(api.auth.logout).toHaveBeenCalled()
+  })
 })

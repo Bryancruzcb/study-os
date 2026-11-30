@@ -10,6 +10,13 @@ export const WAKING = 'The server is still waking up. Try again in a minute.'
 /* a change that cannot wait in the outbox, asked for while the app is not online */
 export const NEEDS_CONNECTION = "That needs a connection. Try again when you're back online."
 export const NEEDS_SERVER = 'That needs the server, which is still waking up. Try again in a minute.'
+/* the server's own sentence for a study answer with no pick, no text and no mark; the page says
+   the same before it sends or queues one */
+export const EMPTY_ANSWER = 'That answer was empty. Pick an option or write an answer.'
+/* working without the server, on a course whose questions and answers were never saved here */
+export const NOT_SAVED = "This course is not saved on this device yet. Open it once while you're online, and it will work without a connection after that."
+/* one question whose answer is not in what was saved */
+export const ANSWER_NOT_SAVED = "The answer to this question is not saved on this device. Try again when you're back online."
 
 /* Why a call failed, for code that has to choose what happens next. offline: no answer came back
    at all. waking: the host held the request past its timeout or said 503. server: a 5xx, or an
@@ -33,6 +40,13 @@ export class ApiFailure extends Error {
 /* null for anything that is not a failed call: a bug, or a page's own Error */
 export function failureKind(e: unknown): FailureKind | null {
   return e instanceof ApiFailure ? e.kind : null
+}
+
+/* True for the failures that leave saved data worth working from: no answer, a waking server, or
+   a server error. A refusal and an ended sign-in are answers, and saved data does not stand in. */
+export function cannotReach(e: unknown): boolean {
+  const kind = failureKind(e)
+  return kind === 'offline' || kind === 'waking' || kind === 'server'
 }
 
 export function kindOfStatus(status: number): FailureKind {

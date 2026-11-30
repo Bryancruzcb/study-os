@@ -5,7 +5,7 @@ import {
 import { getConnection, outcomeOfStatus, reportOutcome } from './connection'
 import type { QueuedWrite, SendResult } from './outbox'
 import { markWritten } from './saved'
-import { READ_TIMEOUT_MS, WRITE_TIMEOUT_MS } from './timing'
+import { AUTH_CHECK_TIMEOUT_MS, READ_TIMEOUT_MS, WRITE_TIMEOUT_MS } from './timing'
 
 /* Every request the app makes goes through request(): api.ts for the pages, and the outbox when
    it sends a write that waited. It adds the CSRF token to a write, gives up after a timeout,
@@ -102,14 +102,26 @@ export async function readJson<T>(res: Response, url: string): Promise<T> {
   return res.json()
 }
 
-/* How the outbox sends a write that waited. The token comes from the cookie now, at send time. */
+const sendWaiting = (write: QueuedWrite): Promise<Response> => request(write.path, {
+  method: write.method,
+  ...(write.body === null ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(write.body) }),
+})
+
+/* How the outbox sends a write that waited. The token comes from the cookie now, at send time.
+
+   A write that waited can be the first thing a visit sends, and then there is no cookie to read:
+   the service worker serves the page from its cache, a hashed file never sets one, and only an
+   answer from the server plants it. The server turns such a write down with a 403. Asking who is
+   signed in plants the cookie, and the write goes once more. A 401 or an error to that question
+   is handed back as the answer, so the write stays in the queue. */
 export async function sendQueued(write: QueuedWrite): Promise<SendResult> {
   let res: Response
   try {
-    res = await request(write.path, {
-      method: write.method,
-      ...(write.body === null ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(write.body) }),
-    })
+    res = await sendWaiting(write)
+    if (res.status === 403) {
+      const who = await request('/api/auth/me', {}, AUTH_CHECK_TIMEOUT_MS)
+      res = who.ok ? await sendWaiting(write) : who
+    }
   } catch {
     return { type: 'unreachable' }
   }

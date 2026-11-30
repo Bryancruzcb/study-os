@@ -30,7 +30,7 @@ export function ReadinessMeter({ readiness, label = 'ready' }: {
 }
 
 /* the meter's shape while the figure loads: the number, the bar, the line of counts */
-export function ReadinessSkeleton() {
+function ReadinessSkeleton() {
   return (
     <div className="ready" aria-busy="true">
       <span className="visually-hidden">Loading how ready you are…</span>
