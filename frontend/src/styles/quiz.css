@@ -816,7 +816,8 @@
   color: var(--ok);
 }
 
-.mock-save.is-refused .icon {
+.mock-save.is-refused .icon,
+.mock-save.is-aside .icon {
   color: var(--flag);
 }
 
@@ -856,6 +857,14 @@
   /* the mock exam's first row: the count without its word, the clock, the navigator, the way out */
   .mock-top {
     gap: 12px;
+  }
+
+  /* Here the bar is two rows deep, and the line that says whether to pick or to write sits above
+     the prompt that takes the caret. The prompt lands far enough down that the whole of that
+     line clears the bar, on a screen with a notch too. */
+  .mock-top ~ .quiz-question .prompt,
+  .mock-top ~ .mock-confirm {
+    scroll-margin-top: calc(152px + env(safe-area-inset-top, 0px));
   }
 
   .mock-word {

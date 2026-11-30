@@ -10,6 +10,7 @@ let store: Store
 let user: string | null
 let writtenAt: number
 let backOnline: boolean
+let online: boolean
 let announce: ReturnType<typeof vi.fn<ReadDeps['announce']>>
 let noteStale: ReturnType<typeof vi.fn<ReadDeps['noteStale']>>
 
@@ -20,6 +21,7 @@ const deps = (): ReadDeps => ({
   graceMs: GRACE,
   writtenAt: () => writtenAt,
   untilOnline: async () => backOnline,
+  online: () => online,
   announce,
   noteStale,
 })
@@ -53,6 +55,7 @@ beforeEach(() => {
   user = 'bryan'
   writtenAt = 0
   backOnline = false
+  online = true
   announce = vi.fn()
   noteStale = vi.fn()
 })
@@ -236,6 +239,78 @@ test('and when that network fails, the copy still stands in', async () => {
 
   await expect(cachedRead(KEY, () => Promise.reject(offline()), deps())).resolves.toEqual(['before the write'])
   expect(noteStale).toHaveBeenCalledTimes(1)
+})
+
+test('with the server already known not to be answering, that copy is shown at once and the answer follows', async () => {
+  await save(['before the write'])
+  vi.setSystemTime(new Date('2026-11-21T18:00:10Z'))
+  writtenAt = Date.now()
+  online = false
+  const { load, land } = slow<string[]>()
+  const seen = watch(cachedRead(KEY, load, deps()))
+
+  // no wait at all: not the grace, and not the request's own timeout
+  await vi.advanceTimersByTimeAsync(0)
+  expect(seen.value).toEqual(['before the write'])
+  expect(load).toHaveBeenCalledTimes(1)
+
+  land(['after the write'])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(announce).toHaveBeenCalledExactlyOnceWith(KEY, ['after the write'])
+  expect((await saved())?.value).toEqual(['after the write'])
+})
+
+test('and when that request fails too, the copy is noted as stale', async () => {
+  await save(['before the write'])
+  writtenAt = Date.now() + 1
+  online = false
+  const { load, fail } = slow<string[]>()
+  const seen = watch(cachedRead(KEY, load, deps()))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(seen.value).toEqual(['before the write'])
+
+  fail(waking())
+  await vi.advanceTimersByTimeAsync(0)
+  expect(noteStale).toHaveBeenCalledTimes(1)
+})
+
+describe('a read that has to come from the server', () => {
+  test('waits for the network however fresh the copy is, and returns its answer', async () => {
+    await save(['this device, earlier'])
+    const { load, land } = slow<string[]>()
+    const seen = watch(cachedRead(KEY, load, deps(), { fromServer: true }))
+
+    await vi.advanceTimersByTimeAsync(GRACE * 10)
+    expect(seen.done).toBe(false)
+
+    land(['another device, since'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.value).toEqual(['another device, since'])
+    expect((await saved())?.value).toEqual(['another device, since'])
+  })
+
+  test.each([
+    ['no answer at all', offline],
+    ['a waking server', waking],
+    ['a server error', () => new ApiFailure('server', 'broken', 500)],
+  ])('falls back to the copy on a real failure: %s', async (_what, failure) => {
+    await save(['this device, earlier'])
+    await expect(cachedRead(KEY, () => Promise.reject(failure()), deps(), { fromServer: true })).resolves.toEqual(['this device, earlier'])
+    expect(noteStale).toHaveBeenCalledTimes(1)
+  })
+
+  test('with the server known not to be answering, the copy is all there is, and a later answer is announced', async () => {
+    await save(['this device, earlier'])
+    online = false
+    const { load, land } = slow<string[]>()
+    const seen = watch(cachedRead(KEY, load, deps(), { fromServer: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.value).toEqual(['this device, earlier'])
+
+    land(['another device, since'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(announce).toHaveBeenCalledExactlyOnceWith(KEY, ['another device, since'])
+  })
 })
 
 test('with nobody signed in nothing is saved', async () => {

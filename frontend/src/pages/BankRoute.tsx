@@ -5,6 +5,8 @@ import { api, type ConceptWithQuestions, type Lecture } from '../api'
 import { messageOf } from '../errors'
 import Icon from '../icons'
 import { lectureName } from '../lectures'
+import { useFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 import { plural } from '../plural'
 import type { CourseContext } from '../shell/CourseLayout'
 import Loading, { SkLine } from '../shell/Loading'
@@ -67,6 +69,12 @@ export default function BankRoute() {
       setError(messageOf(e))
     }
   }, [course.id, setError])
+
+  // reload may hand back this device's saved copy while the server's answer is still on its way
+  // (offline/reads.ts). When that lands it is taken, so a lecture that finished ingesting shows
+  // up without leaving the bank and coming back
+  useFresh(readKeys.bank(course.id), setBank)
+  useFresh(readKeys.lectures(course.id), setLectures)
 
   // the mount load, and again whenever an ingest finishes, on this tab or while another was open
   useEffect(() => {

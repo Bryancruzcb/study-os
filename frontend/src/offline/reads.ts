@@ -8,7 +8,10 @@ import type { Store } from './store'
      returned and saved. After it, the copy is returned at once, and the answer, when it lands, is
      saved and announced if it differs, so a page that listens can repaint.
    - a saved copy older than this visit's last write: the copy may be out of date because of that
-     write, so the network is waited for in full.
+     write, so the network is waited for in full. The same goes for a read that has to come from
+     the server (`fromServer`), whose copy another device may have overtaken: a quiz run.
+   - either of those while the server is already known not to be answering: the wait would only
+     end in the request's timeout, so the copy is returned at once and the answer follows it.
    - the network fails (offline, waking, a server error): the copy is returned, and noted as
      stale so the banner can say when it was saved. The note carries the way to ask again, which
      runs when the server is back and announces the answer like any other fresher one. With no
@@ -34,6 +37,8 @@ export interface ReadDeps {
   writtenAt: () => number
   /* true once the server answers again, false when it has not within the caller's patience */
   untilOnline: () => Promise<boolean>
+  /* whether the server is answering as far as the app knows; left out, it is */
+  online?: () => boolean
   /* a fresher answer landed after the copy was handed out */
   announce: (key: string, value: unknown) => void
   /* the copy of `key` saved at this time is on screen in place of a live answer; `again` asks
@@ -50,7 +55,14 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown }
 
-export async function cachedRead<T>(key: string, load: () => Promise<T>, deps: ReadDeps): Promise<T> {
+export interface ReadOptions {
+  /* The answer must be the server's whenever the server can be reached, and the copy only when
+     it cannot: for something another device may have changed, which this one would then write
+     over (a quiz run). */
+  fromServer?: boolean
+}
+
+export async function cachedRead<T>(key: string, load: () => Promise<T>, deps: ReadDeps, options: ReadOptions = {}): Promise<T> {
   const owner = deps.user()
   if (owner === null) return load()
   const storeKey = savedKey(owner, key)
@@ -114,7 +126,11 @@ export async function cachedRead<T>(key: string, load: () => Promise<T>, deps: R
 
   const network = trip()
 
-  if (copy.savedAt <= deps.writtenAt()) {
+  if (options.fromServer || copy.savedAt <= deps.writtenAt()) {
+    if (deps.online?.() === false) {
+      void follow(network)
+      return copy.value
+    }
     const result = await network
     return result.ok ? result.value : settle(result.error)
   }

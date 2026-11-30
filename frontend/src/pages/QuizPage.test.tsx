@@ -1,8 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { SERVER_PROBLEM } from '../errors'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, vi } from 'vitest'
 import { api, type QuestionReview, type QuizQuestion } from '../api'
+import { announceFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
+import { ANSWER_MAX_CHARS } from '../study'
 import { renderInCourse } from '../test/render'
 import QuizPage from './QuizPage'
 
@@ -169,6 +172,62 @@ test('a right pick says so on the option, and the caret follows the quiz', async
   expect(screen.getByText('Correct').closest('.quiz-verdict')).toHaveFocus()
   await userEvent.click(screen.getByRole('button', { name: 'Next question' }))
   expect(await screen.findByText(sa.prompt)).toHaveFocus()
+})
+
+test('the answer box is held to what the server keeps of a written answer', async () => {
+  await startQuiz()
+  await userEvent.click(screen.getByRole('button', { name: '3' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Next question' }))
+  expect(await screen.findByRole('textbox', { name: 'Your answer' })).toHaveAttribute('maxlength', String(ANSWER_MAX_CHARS))
+})
+
+describe('a fresher answer that lands after the page opened on a saved copy', () => {
+  const stale = { order: [9, 10, 11], answers: {}, finished: false }
+  const further = { order: [9, 10, 11], answers: { 9: { picked: 2, text: '', correct: true } }, finished: false }
+
+  test('the run another device took further replaces the one the quiz opened on, and is what the next answer builds on', async () => {
+    vi.mocked(api.quizProgress).mockResolvedValue(stale)
+    renderInCourse(<QuizPage />, 'quiz')
+    expect(await screen.findByText(mc.prompt)).toBeInTheDocument()
+
+    act(() => announceFresh(readKeys.quizProgress(1), further))
+
+    expect(await screen.findByText(sa.prompt)).toBeInTheDocument()
+    expect(answered()).toHaveAttribute('aria-valuenow', '1')
+    await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'SYN')
+    await userEvent.click(screen.getByRole('button', { name: 'Show the answer' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'I got it right' }))
+    // the other device's answer is still in the run that is written back
+    const saved = vi.mocked(api.saveQuizProgress).mock.calls.at(-1)![1]
+    expect(Object.keys(saved.answers)).toEqual(['9', '10'])
+  })
+
+  test('once an answer has been given here, a run that lands late does not take its place', async () => {
+    vi.mocked(api.quizProgress).mockResolvedValue(stale)
+    renderInCourse(<QuizPage />, 'quiz')
+    await userEvent.click(await screen.findByRole('button', { name: '1' }))
+    await screen.findByText('Incorrect')
+
+    act(() => announceFresh(readKeys.quizProgress(1), further))
+
+    expect(screen.getByText('Incorrect')).toBeInTheDocument()
+    expect(rail()).toHaveTextContent('0 right · 1 missed · 2 to go')
+  })
+
+  test('the questions and the exam line take the fresher list too', async () => {
+    renderInCourse(<QuizPage />, 'quiz')
+    expect(await screen.findByRole('button', { name: 'Start the quiz · 3 questions' })).toBeInTheDocument()
+
+    act(() => announceFresh(readKeys.quiz(1), [mc, sa]))
+    expect(screen.getByRole('button', { name: 'Start the quiz · 2 questions' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Start the quiz · 2 questions' }))
+    act(() => announceFresh(readKeys.exams(1), [{
+      id: 1, name: 'Midterm 1', date: '2026-12-03', lectureIds: [7, 8], status: 'upcoming',
+      plan: { daysLeft: 14, reviewDays: 3, lastNewDay: '2026-11-30', topics: 3, topicsLeft: 3, newToday: 1, reviewsToday: 0 },
+    }]))
+    expect(await within(rail()).findByText('Midterm 1 in 14 days')).toBeInTheDocument()
+  })
 })
 
 test('a short answer shows the model answer, what it needs and why, and the student marks it', async () => {

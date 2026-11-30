@@ -3,6 +3,7 @@ import type { Exam, MockInput, MockSaveOutcome, QuestionReview, QuizQuestion } f
 import { leadExam } from './plan'
 import { plural } from './plural'
 import { buildQuiz, byLecture, tally, type LectureScore, type QuizAnswer, type QuizRun } from './quiz'
+import { heldToLimit } from './study'
 
 /* A timed mock exam, worked out in the browser. Calculations only: the page hands in the
    questions, the clock's reading and what the student did, and draws what comes back. The run
@@ -150,6 +151,17 @@ export function timeWarning(left: number, limit: number): string {
   return ''
 }
 
+export const TIME_RAN_OUT = 'Time ran out, so the exam finished by itself.'
+
+/* What the page's one status region says as the exam goes: the time marks while it is being sat,
+   and, once the clock has ended it, that it did. The region outlives the sitting, so the last
+   line is a change to a region already on the page, which is what a screen reader reads out. */
+export function said(run: MockRun | null, left: number): string {
+  if (run === null) return ''
+  if (run.finishedAt === null) return timeWarning(left, run.minutes * 60_000)
+  return ranOut(run) ? TIME_RAN_OUT : ''
+}
+
 /* "27 min 40 s" between two instants */
 export function timeUsed(startedAt: number, finishedAt: number): string {
   const total = Math.max(0, Math.round((finishedAt - startedAt) / 1000))
@@ -273,7 +285,8 @@ export function breakdown(marked: QuizRun, questions: readonly QuizQuestion[]): 
 }
 
 /* the result as the server takes it, answers in exam order. The server marks multiple choice
-   itself, so only a written answer carries a mark, and a blank one carries none. */
+   itself, so only a written answer carries a mark, and a blank one carries none. A written
+   answer is cut to what the server keeps: one over the limit would have the whole mock refused. */
 export function toSave(run: MockRun, questions: readonly QuizQuestion[], marked: QuizRun): MockInput {
   return {
     startedAt: new Date(run.startedAt).toISOString(),
@@ -285,7 +298,7 @@ export function toSave(run: MockRun, questions: readonly QuizQuestion[], marked:
       return {
         questionId: q.id,
         picked: answer.picked,
-        text: answer.text === '' ? null : answer.text,
+        text: answer.text === '' ? null : heldToLimit(answer.text),
         correct: q.type === 'SHORT_ANSWER' && !blank ? answer.correct : null,
       }
     }),
@@ -295,11 +308,13 @@ export function toSave(run: MockRun, questions: readonly QuizQuestion[], marked:
 /* ---- saving ---- */
 
 /* Where a finished mock's result stands. sending: on its way. waiting: kept in this browser
-   until the server can be reached. saved and refused are the server's answer. */
-export type SaveState = 'sending' | 'waiting' | 'saved' | 'refused'
+   until the server can be reached. aside: the server kept failing on it, so the outbox set it
+   aside, still kept in this browser. saved and refused are the server's answer. */
+export type SaveState = 'sending' | 'waiting' | 'aside' | 'saved' | 'refused'
 
-export function saveState(outcome: MockSaveOutcome | null, connection: Connection, stalled: boolean): SaveState {
+export function saveState(outcome: MockSaveOutcome | null, connection: Connection, stalled: boolean, aside = false): SaveState {
   if (outcome) return outcome.saved ? 'saved' : 'refused'
+  if (aside) return 'aside'
   return connection === 'online' && !stalled ? 'sending' : 'waiting'
 }
 
@@ -309,6 +324,7 @@ export function saveLine(state: SaveState, outcome: MockSaveOutcome | null): str
     case 'refused': return `Study OS could not save this mock exam. ${outcome && !outcome.saved ? outcome.reason : ''}`.trim()
     case 'sending': return 'Saving to your account…'
     case 'waiting': return 'Saved on this device. It will sync when Study OS can reach the server.'
+    case 'aside': return 'Saved on this device. The server kept failing on it, so it has not synced.'
   }
 }
 

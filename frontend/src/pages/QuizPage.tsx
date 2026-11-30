@@ -6,12 +6,15 @@ import Icon from '../icons'
 import { lectureNames, lectureOf, type LectureFor } from '../lectures'
 import { letter } from '../letter'
 import { getConnection, useConnection } from '../offline/connection'
+import { useFresh } from '../offline/fresh'
+import { readKeys } from '../offline/keys'
 import { leadExam } from '../plan'
 import { plural } from '../plural'
 import { asked, buildQuiz, byLecture, clearLocalRun, keyText, quizLectures, shuffle, takeLocalRun, tally, topicRows, type QuizAnswer, type QuizRun } from '../quiz'
 import type { CourseContext } from '../shell/CourseLayout'
 import Loading, { SkBlock, SkLine } from '../shell/Loading'
 import { citation, slideHref } from '../source'
+import { ANSWER_MAX_CHARS } from '../study'
 import { McReview, Why } from './AnswerReview'
 import { Rail, RailTopics } from './QuizRail'
 import { LectureScores, MissedQuestions } from './QuizResults'
@@ -58,9 +61,12 @@ export default function QuizPage() {
   const landing = useRef<HTMLElement | null>(null)
   const wantLanding = useRef(false)
   const takeLanding = useCallback((el: HTMLElement | null) => { landing.current = el }, [])
+  // the run on screen has been changed here since it was loaded, so it is this page's to keep
+  const touched = useRef(false)
 
   useEffect(() => {
     let current = true
+    touched.current = false
     Promise.all([api.quiz(course.id), api.quizProgress(course.id)])
       .then(async ([loaded, progress]) => {
         if (!current) return
@@ -86,6 +92,15 @@ export default function QuizPage() {
     return () => { current = false }
   }, [course.id])
 
+  // What the page opened on may be this device's saved copy, with the server's still on its way.
+  // The questions and the exam line take the fresher list. The run does too, until an answer
+  // has been given on top of the one loaded: after that this page holds the newest run, and one
+  // that lands late would only undo it
+  useFresh(readKeys.quiz(course.id), setQuestions)
+  useFresh(readKeys.exams(course.id), setExams)
+  const takeRun = useCallback((fresher: QuizRun | null) => { if (!touched.current) setRun(fresher) }, [])
+  useFresh(readKeys.quizProgress(course.id), takeRun)
+
   useLayoutEffect(() => {
     if (busy) return
     if (wantBand.current && band.current) {
@@ -108,6 +123,7 @@ export default function QuizPage() {
   const source = onScreen && citation(lectureFor(onScreen), onScreen.sourcePages)
 
   async function keep(next: QuizRun | null) {
+    touched.current = true
     setRun(next)
     if (next) await api.saveQuizProgress(course.id, next)
     else await api.clearQuizProgress(course.id)
@@ -382,7 +398,7 @@ export default function QuizPage() {
                 </>
               ) : (
                 <div className="short-answer">
-                  <textarea className="textarea" aria-label="Your answer" value={text}
+                  <textarea className="textarea" aria-label="Your answer" value={text} maxLength={ANSWER_MAX_CHARS}
                     disabled={busy} onChange={e => setText(e.target.value)} />
                   <button className="btn" disabled={busy} onClick={() => reveal(onScreen)}>Show the answer</button>
                 </div>

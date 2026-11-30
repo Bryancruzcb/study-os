@@ -7,6 +7,11 @@ import { NOT_SAVED, OFFLINE } from '../errors'
 import { CLOCK_TICK_MS } from '../mock'
 import { loadRun, mockRunKey } from '../mockRun'
 import { reportOutcome } from '../offline/connection'
+import { announceFresh } from '../offline/fresh'
+import { mockWrite, readKeys } from '../offline/keys'
+import { PARK_AFTER_SERVER_ERRORS, outbox } from '../offline/outbox'
+import { memoryStore, setStore } from '../offline/store'
+import { ANSWER_MAX_CHARS } from '../study'
 import CourseLayout from '../shell/CourseLayout'
 import { UploadQueueProvider } from '../shell/UploadQueue'
 import MockPage from './MockPage'
@@ -129,7 +134,8 @@ const timer = () => screen.getByRole('timer')
 const navigator = () => within(screen.getByRole('navigation', { name: 'Questions' }))
 const option = (name: string) => screen.getByRole('button', { name })
 const prompt = () => document.querySelector<HTMLElement>('.prompt')!
-const warning = () => document.querySelector<HTMLElement>('.quiz-top [role="status"]')!
+// the one region that speaks for the exam: the time marks, and that the time ran out
+const warning = () => document.querySelector<HTMLElement>('.mock-said[role="status"]')!
 const saveLine = () => document.querySelector<HTMLElement>('.mock-save')!
 const tiles = () => within(document.querySelector<HTMLElement>('.quiz-summary .figures')!)
 
@@ -184,6 +190,55 @@ describe('the setup', () => {
     expect(startButton()).toHaveTextContent('Start the exam · 1 question · 9 minutes')
     fireEvent.change(minutes, { target: { value: '' } })
     expect(startButton()).toHaveTextContent('Start the exam · 1 question · 2 minutes')
+  })
+
+  test('a number typed over the limit starts the exam the button names, not the browser\'s own refusal', async () => {
+    await open()
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Questions, of 3' }), { target: { value: '40' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minutes' }), { target: { value: '900' } })
+    expect(startButton()).toHaveTextContent('Start the exam · 3 questions · 600 minutes')
+
+    fireEvent.click(startButton())
+    await flush()
+
+    expect(timer()).toHaveTextContent('10:00:00')
+    expect(navigator().getAllByRole('button')).toHaveLength(3)
+  })
+
+  test('it says what a mock counts toward once, and leaves what the mode\'s own line already says to that line', async () => {
+    await open()
+    expect(document.querySelector('.quiz-setup .lede')).toHaveTextContent(/^It counts toward how ready you are, not toward your study schedule\.$/)
+    expect(screen.queryByText(/no feedback until the end/)).not.toBeInTheDocument()
+  })
+
+  test('picking an exam with a sitting in progress shows its clock where it stands now, at once', async () => {
+    vi.mocked(api.exams).mockResolvedValue([final, midterm])
+    const first = await open('?exam=5')
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minutes' }), { target: { value: '6' } })
+    fireEvent.click(startButton())
+    await flush()
+    expect(timer()).toHaveTextContent('6:00')
+    first.unmount()
+
+    // the midterm's setup is on screen for three minutes, and its clock is not being read
+    await open('?exam=4')
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+    await pass(3 * MINUTE)
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Final' }))
+
+    expect(timer()).toHaveTextContent('3:00')
+  })
+
+  test('questions and exams that land after the saved copies are what the setup shows', async () => {
+    await open()
+    expect(screen.getByText('It covers 1 lecture, 3 questions')).toBeInTheDocument()
+
+    // a question was retired on another device, and the midterm now covers the paging lecture too
+    act(() => announceFresh(readKeys.quiz(1), [handshake, written, paging]))
+    expect(screen.getByText('It covers 1 lecture, 2 questions')).toBeInTheDocument()
+    act(() => announceFresh(readKeys.exams(1), [{ ...midterm, lectureIds: [7, 8] }]))
+    expect(screen.getByText('It covers 2 lectures, 3 questions')).toBeInTheDocument()
   })
 
   test('the nearest exam ahead is the default, and the address or the picker chooses another', async () => {
@@ -377,6 +432,12 @@ describe('the sitting', () => {
     expect(screen.queryByRole('button', { name: 'Next question' })).not.toBeInTheDocument()
   })
 
+  test('a written answer is held to what the server keeps', async () => {
+    await start()
+    click('Next question')
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveAttribute('maxlength', String(ANSWER_MAX_CHARS))
+  })
+
   test('the timer can be read on demand and is announced only at five minutes and at one', async () => {
     await open()
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Minutes' }), { target: { value: '7' } })
@@ -496,7 +557,8 @@ describe('a reload', () => {
     await open()
     await flush()
     expect(screen.getByRole('heading', { name: 'Mock exam result' })).toBeInTheDocument()
-    expect(screen.getByText('Time ran out, so the exam finished by itself.')).toBeInTheDocument()
+    // on the screen it ended on, as well as in the region that says it aloud
+    expect(within(document.querySelector<HTMLElement>('.quiz-summary')!).getByText('Time ran out, so the exam finished by itself.')).toBeInTheDocument()
     expect(vi.mocked(api.saveMock).mock.calls[0][3]).toMatchObject({
       startedAt: '2026-11-21T18:00:00.000Z', finishedAt: '2026-11-21T18:05:00.000Z', minutes: 5,
     })
@@ -528,7 +590,8 @@ describe('finishing', () => {
     expect(screen.queryByRole('timer')).not.toBeInTheDocument()
     const result = screen.getByRole('heading', { name: 'Mock exam result' })
     expect(result).toHaveFocus()
-    expect(screen.getByText('Time ran out, so the exam finished by itself.')).toBeInTheDocument()
+    // on the screen it ended on, as well as in the region that says it aloud
+    expect(within(document.querySelector<HTMLElement>('.quiz-summary')!).getByText('Time ran out, so the exam finished by itself.')).toBeInTheDocument()
     expect(tiles().getByText('1 / 3')).toBeInTheDocument()
     expect(tiles().getByText('5 min 0 s')).toBeInTheDocument()
     expect(api.saveMock).toHaveBeenCalledTimes(1)
@@ -564,6 +627,68 @@ describe('finishing', () => {
     expect(screen.getByRole('heading', { name: 'Mock exam result' })).toBeInTheDocument()
     expect(screen.getByText('2 questions left unanswered, marked wrong.')).toBeInTheDocument()
     expect(api.saveMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('answering the last blank question while it asks takes the question away, and never says none are unanswered', async () => {
+    await start()
+    click('Three')
+    click('Next question')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'SYN, SYN-ACK, ACK' } })
+    click('Next question')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish exam' })[0])
+    expect(screen.getByRole('group', { name: '1 question is unanswered. An unanswered question is marked wrong.' })).toBeInTheDocument()
+
+    // the confirmation is not a dialog, so the question under it can still be answered
+    const fin = option('FIN')
+    fin.focus()
+    fireEvent.click(fin)
+
+    expect(screen.queryByRole('group', { name: /unanswered/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/0 questions are unanswered/)).not.toBeInTheDocument()
+    // the caret stays on what the student pressed, and the exam goes on
+    expect(fin).toHaveFocus()
+    expect(timer()).toBeInTheDocument()
+
+    // taking the answer back does not bring the old question up again by itself
+    fireEvent.click(fin)
+    expect(screen.queryByRole('group', { name: /unanswered/ })).not.toBeInTheDocument()
+  })
+
+  test('typing into the last blank answer while it asks does not take the caret out of the box', async () => {
+    await start()
+    click('Three')
+    click('Next question')
+    click('Next question')
+    click('FIN')
+    click('Previous')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish exam' })[0])
+    expect(screen.getByRole('group', { name: /^1 question is unanswered/ })).toBeInTheDocument()
+
+    const box = screen.getByRole('textbox', { name: 'Your answer' })
+    box.focus()
+    fireEvent.change(box, { target: { value: 'S' } })
+
+    expect(screen.queryByRole('group', { name: /unanswered/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveFocus()
+  })
+
+  test('when the time runs out with a written answer to mark, the region that spoke the time says why the exam ended', async () => {
+    await start()
+    click('Next question')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'SYN, SYN-ACK, ACK' } })
+    const spoke = warning()
+    await pass(5 * MINUTE - CLOCK_TICK_MS)
+    expect(spoke).toHaveTextContent('One minute left.')
+
+    await pass(CLOCK_TICK_MS)
+    await flush()
+
+    // the marking has the caret, and the line above it would go unread
+    expect(screen.getByText('Written answer 1 of 1')).toHaveFocus()
+    // the same region, still in the page, with new words: that is what gets read out
+    expect(spoke.isConnected).toBe(true)
+    expect(spoke).toHaveAttribute('role', 'status')
+    expect(spoke).toHaveTextContent('Time ran out, so the exam finished by itself.')
   })
 
   test('with every question answered it finishes without asking', async () => {
@@ -703,6 +828,59 @@ describe('the result', () => {
     await flush()
     expect(api.saveMock).toHaveBeenCalledTimes(2)
     expect(saveLine()).toHaveTextContent('Saving to your account…')
+  })
+
+  test('a result the server kept failing on says it is set aside on this device, and can be tried again from there', async () => {
+    setStore(memoryStore())
+    await outbox.reload()
+    await finishWith('I got it right')
+    expect(saveLine()).toHaveTextContent('Saving to your account…')
+    const mockId = vi.mocked(api.saveMock).mock.calls[0][2]
+
+    // the outbox holds the result; the server answers who is signed in and fails on the result
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => (url === '/api/auth/me'
+      ? new Response(JSON.stringify({ username: 'bryan' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      : new Response(null, { status: 500 })))
+    vi.stubGlobal('fetch', fetchMock)
+    outbox.register('mock-page-test', { what: 'a mock exam' })
+    await act(async () => {
+      await outbox.enqueue({ kind: 'mock-page-test', method: 'PUT', path: `/api/exams/4/mocks/${mockId}`, body: {}, replaceKey: mockWrite.key(1, 4, mockId) })
+      for (let n = 0; n < PARK_AFTER_SERVER_ERRORS; n++) await outbox.drain()
+    })
+
+    expect(saveLine()).toHaveTextContent('Saved on this device. The server kept failing on it, so it has not synced.')
+    const puts = () => fetchMock.mock.calls.filter(([url]) => url !== '/api/auth/me').length
+    const before = puts()
+    await act(async () => { fireEvent.click(within(saveLine()).getByRole('button', { name: 'Try again' })) })
+    await flush()
+    expect(puts()).toBe(before + 1)
+
+    await act(async () => {
+      setUser(null)
+      await outbox.reload()
+    })
+    vi.unstubAllGlobals()
+  })
+
+  test('New mock exam opens on the numbers of the mock just sat, without waiting for the list of mocks', async () => {
+    await open()
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Questions, of 3' }), { target: { value: '2' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minutes' }), { target: { value: '9' } })
+    fireEvent.click(startButton())
+    await flush()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Finish exam' })[0])
+    click('Finish anyway')
+    await flush()
+    expect(screen.getByRole('heading', { name: 'Mock exam result' })).toBeInTheDocument()
+
+    // the list read at the start is from before this mock, and the next read of it has not landed
+    vi.mocked(api.mocks).mockReturnValue(new Promise(() => {}))
+    click('New mock exam')
+    await flush()
+
+    expect(screen.getByRole('spinbutton', { name: 'Questions, of 3' })).toHaveValue(2)
+    expect(screen.getByRole('spinbutton', { name: 'Minutes' })).toHaveValue(9)
+    expect(startButton()).toHaveTextContent('Start the exam · 2 questions · 9 minutes')
   })
 
   test('New mock exam goes back to the setup, pre-filled from the mocks read again', async () => {

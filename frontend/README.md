@@ -27,12 +27,26 @@ comes from what `src/offline/` has saved in IndexedDB, under the signed-in usern
   says when it was saved.
 - **The outbox** (`outbox.ts`). Study answers, quiz progress and mock exam results wait
   there and are sent in order when the connection returns. Each is safe to send twice: a study
-  answer carries a `clientId`, the other two are PUTs.
+  answer carries a `clientId`, the other two are PUTs. A write the server answers with an error
+  three times, while it answers other requests properly, is set aside so the writes behind it
+  can go. It stays on the device, and the banner offers "Try again". Whichever tab sends a
+  write tells the others over a BroadcastChannel, so the page that queued it hears how it ended.
 - **Study** takes its next question from the saved queue and marks it from the saved
   reviews. The student marks a written answer against the model answer. Changing a verdict
   waits until the answer has synced.
 
 Uploads, generating questions, editing courses and exams, changing a verdict and reporting a
 question still need the server, and say so.
+
+**Signing out** takes effect in the browser at once. A sign-out the server could not be told
+of (no connection, or the server asleep) is remembered in `localStorage` as owed and sent when
+the server can be reached (`auth.ts`, `offline/signout.ts`). While it is owed nobody is signed
+in on this browser, whatever the server's session says.
+
+**A new build** never reloads a page that is open. The first page load after the new build
+has installed is answered with it, and the page a student has open keeps the build it loaded.
+If that page then needs a file the server no longer has (the diagram library, the photo
+converter), the banner says a new version is ready and offers "Reload". `src/sw/routes.ts`
+writes the flow down, and its decisions are tested in `src/sw/routes.test.ts`.
 
 `src/offline/flows.test.ts` runs these flows end to end on a fake store and a fake `fetch`.

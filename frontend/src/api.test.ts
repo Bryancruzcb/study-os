@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, vi } from 'vitest'
 import { api } from './api'
-import { setUser } from './auth'
+import { setUser, signOut, signOutOwed, signOutPaid } from './auth'
 import { ApiFailure, NEEDS_CONNECTION, NEEDS_SERVER, OFFLINE, SERVER_PROBLEM, WAKING, failureKind } from './errors'
 import { getConnection, reportOutcome } from './offline/connection'
 import { onFresh } from './offline/fresh'
 import { readKeys } from './offline/keys'
-import { outbox } from './offline/outbox'
+import { PARK_AFTER_SERVER_ERRORS, browserTabs, createOutbox, outbox } from './offline/outbox'
 import { clearOtherAccounts, clearSaved, getStaleSince, resetStale, savedCopy } from './offline/saved'
-import { getStore, memoryStore, setStore } from './offline/store'
+import { followStore, getStore, memoryStore, setStore } from './offline/store'
+import { sendQueued } from './offline/transport'
+import { ANSWER_MAX_CHARS } from './study'
 import { READ_TIMEOUT_MS, STALE_GRACE_MS, WRITE_TIMEOUT_MS } from './offline/timing'
 
 function answer(body: string, status: number, type = 'application/json') {
@@ -209,6 +211,46 @@ describe('a study answer', () => {
     expect(bodies[1].clientId).not.toBe(bodies[0].clientId)
   })
 
+  test('a written answer longer than the server keeps is cut to what it keeps, sent or queued', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json({ id: 1, verdict: 'CORRECT', score: 1, feedback: null, answerKey: null }))
+    vi.stubGlobal('fetch', fetchMock)
+    setUser('bryan')
+    const long = 'x'.repeat(ANSWER_MAX_CHARS + 1)
+
+    await api.answer({ questionId: 10, answerText: long, selfCorrect: true })
+    const sent = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+    expect(sent.answerText).toHaveLength(ANSWER_MAX_CHARS)
+
+    reportOutcome('unreachable')
+    await api.queueAnswer(1, 2, { questionId: 11, answerText: long, selfCorrect: false })
+    const [queued] = await outbox.queued('study-answer')
+    expect((queued.body as { answerText: string }).answerText).toHaveLength(ANSWER_MAX_CHARS)
+    setUser(null)
+    await outbox.reload()
+  })
+
+  test('an answer queued here and sent by another tab still tells the page that waits on it here', async () => {
+    setUser('bryan')
+    reportOutcome('unreachable')
+    const attempt = { id: 7, verdict: 'CORRECT', score: 1, feedback: null, answerKey: '3' }
+    const queued = await api.queueAnswer(1, 1, { questionId: 9, answerIndex: 2 })
+    const settled = vi.fn()
+    void queued.settled.then(settled)
+
+    // the other tab: the same store, the same channel, and its drain gets to the queue first
+    const otherTab = createOutbox({
+      store: followStore, user: () => 'bryan', send: sendQueued, now: Date.now, newId: () => crypto.randomUUID(),
+      tabs: browserTabs('studyos-outbox'),
+    })
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json(attempt)))
+    await otherTab.drain()
+
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith({ sent: true, attempt }))
+    expect(outbox.getState().writes).toBe(0)
+    setUser(null)
+    await outbox.reload()
+  })
+
   test('with no connection it is turned down before it is sent, and the outbox takes it instead', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
@@ -283,6 +325,42 @@ describe('saved reads', () => {
 
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
     await expect(call()).resolves.toEqual({ from: 'the server' })
+    expect(getStaleSince()).not.toBeNull()
+  })
+
+  test('quiz progress is the server\'s whenever the server answers, however long it takes: the saved run may be older than another device\'s', async () => {
+    const mine = { order: [5, 6], answers: {}, finished: false }
+    const theirs = { order: [5, 6], answers: { 5: { picked: 1, text: '', correct: true } }, finished: false }
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json(mine)))
+    await api.quizProgress(1)
+
+    vi.useFakeTimers()
+    let land: (res: Response) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { land = resolve })))
+    const ended = vi.fn()
+    const reading = api.quizProgress(1)
+    void reading.then(ended)
+    // well past the short wait a saved copy usually gets
+    await vi.advanceTimersByTimeAsync(STALE_GRACE_MS * 4)
+    expect(ended).not.toHaveBeenCalled()
+
+    land(json(theirs))
+    await vi.advanceTimersByTimeAsync(0)
+    await expect(reading).resolves.toEqual(theirs)
+  })
+
+  test('quiz progress falls back to the saved run only when the server cannot be had', async () => {
+    const mine = { order: [5, 6], answers: {}, finished: false }
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json(mine)))
+    await api.quizProgress(1)
+
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+    })))
+    const reading = api.quizProgress(1)
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS)
+    await expect(reading).resolves.toEqual(mine)
     expect(getStaleSince()).not.toBeNull()
   })
 
@@ -496,6 +574,44 @@ describe('a mock exam result', () => {
     outbox.dismissDropped()
   })
 
+  test('a result the server keeps failing on is set aside, and settles as saved when it is tried again and taken', async () => {
+    let failing = true
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return failing ? new Response(null, { status: 500 }) : json(saved)
+      if (url === '/api/auth/me') return json({ username: 'bryan' })
+      return json(url === readKeys.readiness(1) ? readiness : [saved])
+    }))
+    const saving = await api.saveMock(1, 3, mockId, body)
+    const settled = vi.fn()
+    void saving.settled.then(settled)
+    for (let n = 0; n < PARK_AFTER_SERVER_ERRORS; n++) await outbox.drain()
+
+    expect(outbox.getState()).toMatchObject({ writes: 0, parked: [expect.objectContaining({ what: 'a mock exam', answers: 2 })] })
+    expect(settled).not.toHaveBeenCalled()
+
+    failing = false
+    await outbox.retryParked()
+    await expect(saving.settled).resolves.toMatchObject({ saved: true, mock: saved })
+    expect(outbox.getState().parked).toEqual([])
+  })
+
+  test('a result sent by another tab still settles for the page that waits on it here, with the readiness read again', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    reportOutcome('unreachable')
+    const saving = await api.saveMock(1, 3, mockId, body)
+    await outbox.drain()
+
+    const otherTab = createOutbox({
+      store: followStore, user: () => 'bryan', send: sendQueued, now: Date.now, newId: () => crypto.randomUUID(),
+      tabs: browserTabs('studyos-outbox'),
+    })
+    vi.stubGlobal('fetch', server())
+    await otherTab.drain()
+
+    await expect(saving.settled).resolves.toEqual({ saved: true, mock: saved, readiness })
+    expect(outbox.getState().writes).toBe(0)
+  })
+
   test('with nobody signed in there is nowhere to keep it, and the page is told', async () => {
     setUser(null)
     await expect(api.saveMock(1, 3, mockId, body)).rejects.toThrow('Your sign-in ended. Sign in again.')
@@ -503,11 +619,25 @@ describe('a mock exam result', () => {
 })
 
 test('signing out is sent even while the app thinks it is offline, so the session ends on the server', async () => {
+  setUser('bryan')
+  signOut()
   reportOutcome('unreachable')
   const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', fetchMock)
 
-  await api.auth.logout()
+  await expect(api.auth.logout()).resolves.toBe(true)
 
   expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/logout')
+  expect(signOutOwed()).toBe(false)
+})
+
+test('a sign-out that cannot reach the server does not throw, and stays owed', async () => {
+  setUser('bryan')
+  signOut()
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+
+  await expect(api.auth.logout()).resolves.toBe(false)
+
+  expect(signOutOwed()).toBe(true)
+  signOutPaid()
 })

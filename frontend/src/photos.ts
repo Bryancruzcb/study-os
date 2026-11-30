@@ -1,3 +1,5 @@
+import { reportMissingFile } from './offline/update'
+
 /* Photos of slides or a whiteboard, made ready to send. A phone photo is often HEIC, which the
    server cannot read, and often 12 megapixels, which is far more than a page needs: a set of
    them would not fit one lecture. So every photo is turned into a JPEG no longer than
@@ -88,6 +90,11 @@ export function conversionFailure(name: string): string {
   return `${name} couldn't be converted in this browser. Export it as JPEG and try again.`
 }
 
+/* the converter itself could not be loaded: a reload brings the build whose converter the server has */
+export function converterMissing(name: string): string {
+  return `${name} couldn't be converted because part of Study OS did not load. Reload the page and try again.`
+}
+
 export type Prepared = { ok: true; file: File } | { ok: false; problem: string }
 
 /* The one photo as the server should get it: HEIC turned into JPEG, and anything longer than
@@ -96,9 +103,16 @@ export type Prepared = { ok: true; file: File } | { ok: false; problem: string }
 export async function preparePhoto(file: File): Promise<Prepared> {
   let photo = file
   if (isHeic(file)) {
+    let heic2any: typeof import('heic2any')['default']
     try {
       // over a megabyte of decoder, so it loads only when a HEIC file arrives
-      const { default: heic2any } = await import('heic2any')
+      heic2any = (await import('heic2any')).default
+    } catch {
+      // after a deploy the server no longer has the file this page's build names
+      void reportMissingFile()
+      return { ok: false, problem: converterMissing(file.name) }
+    }
+    try {
       const out = await heic2any({ blob: file, toType: 'image/jpeg', quality: PHOTO_QUALITY })
       // a burst or Live Photo holds several images; the first is the one the phone shows
       const blob = Array.isArray(out) ? out[0] : out

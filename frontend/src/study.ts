@@ -66,6 +66,14 @@ export function stillOpen(visit: Visit, card: number): boolean {
   return !answeredAgain
 }
 
+/* The most characters of a written answer the server keeps. The answer boxes stop there, and
+   what is sent is cut there too, so nothing is written that the server can only fail on. */
+export const ANSWER_MAX_CHARS = 8000
+
+export function heldToLimit(text: string): string {
+  return text.length > ANSWER_MAX_CHARS ? text.slice(0, ANSWER_MAX_CHARS) : text
+}
+
 /* Whether an answer says anything: an option picked, the student's own mark, or some text. The
    server turns down one that carries none of these, so it is never sent and never queued. */
 export function carriesAnswer(answer: StudyAnswer): boolean {

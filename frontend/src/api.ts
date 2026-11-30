@@ -3,9 +3,11 @@ import { answerWrite, mockWrite, readKeys } from './offline/keys'
 import { outbox, type QueuedWrite } from './offline/outbox'
 import { changeCopy, dropCopy, read, saveCopy, savedCopy } from './offline/saved'
 import { AUTH_CHECK_TIMEOUT_MS, GRADE_TIMEOUT_MS } from './offline/timing'
+import { settleSignOut } from './offline/signout'
 import { failure, readJson, request, requireOnline } from './offline/transport'
+import { signOutPaid } from './auth'
 import { ApiFailure, EMPTY_ANSWER, cannotReach } from './errors'
-import { carriesAnswer, needsGrader, withoutTopics, type AnswerOutcome } from './study'
+import { carriesAnswer, heldToLimit, needsGrader, withoutTopics, type AnswerOutcome } from './study'
 
 export interface Course { id: number; name: string; term: string }
 export interface CourseOverview {
@@ -160,9 +162,15 @@ const json = (method: 'POST' | 'PUT', body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+/* A call that signs an account in. A sign-out the server is still owed goes first: sent after
+   it, the late sign-out would end the session this starts. Once the server has signed the
+   account in, that session is a new one and nothing is owed for the old. */
 async function account(url: string, body: unknown): Promise<string> {
+  await settleSignOut()
   const res = await write(url, json('POST', body))
-  return (await readJson<{ username: string }>(res, url)).username
+  const { username } = await readJson<{ username: string }>(res, url)
+  signOutPaid()
+  return username
 }
 
 async function post<T = unknown>(url: string, body: unknown, timeoutMs?: number | null): Promise<T> {
@@ -286,6 +294,12 @@ function refuseEmpty(answer: StudyAnswer): void {
   if (!carriesAnswer(answer)) throw new ApiFailure('refused', EMPTY_ANSWER, 400)
 }
 
+/* The answer as it goes out: written text is cut to what the server keeps. The answer box stops
+   there already; this is for text that reached here some other way. */
+function fitted(answer: StudyAnswer): StudyAnswer {
+  return answer.answerText === undefined ? answer : { ...answer, answerText: heldToLimit(answer.answerText) }
+}
+
 /* Takes a topic the server has an answer for out of the saved queue, so the queue is still true
    the next time there is no connection. It never fails the answer it follows. */
 function leaveQueue(courseId: number, conceptId: number): Promise<void> {
@@ -333,12 +347,11 @@ export const api = {
     },
     resetPassword: (token: string, password: string) =>
       account('/api/auth/reset-password', { token, password }),
-    /* always sent, even when the app thinks it is offline: a sign-out that never reaches the
-       server leaves the session alive there, so it gets every chance to */
-    logout: async (): Promise<void> => {
-      const res = await request('/api/auth/logout', { method: 'POST' })
-      if (!res.ok) throw await failure(res, '/api/auth/logout')
-    },
+    /* Sends the sign-out the server is owed (auth.ts signOut records it). Always sent, even
+       when the app thinks it is offline: a sign-out that never reaches the server leaves the
+       session alive there, so it gets every chance to. Never throws: false means it is still
+       owed, and offline/sync.ts sends it again when the server can be reached. */
+    logout: (): Promise<boolean> => settleSignOut(),
   },
   overview: () => cached<CourseOverview[]>(readKeys.overview()),
   createCourse: (name: string, term: string) => post<Course>('/api/courses', { name, term }),
@@ -374,7 +387,8 @@ export const api = {
   },
   /* An answer the server marks now. It waits as long as a model call takes only when a grader
      has to read it; a pick, or a written answer the student marked, is an ordinary write. */
-  answer: async (body: StudyAnswer): Promise<AnsweredAttempt> => {
+  answer: async (asked: StudyAnswer): Promise<AnsweredAttempt> => {
+    const body = fitted(asked)
     refuseEmpty(body)
     const clientId = clientIdFor(body)
     try {
@@ -391,7 +405,8 @@ export const api = {
   /* An answer the page marked itself, for a topic of this course, kept in the outbox until the
      server can take it. Resolves once it is safe in this browser. An answer whose POST got no
      answer goes in under the id that POST carried. */
-  queueAnswer: async (courseId: number, conceptId: number, body: StudyAnswer): Promise<AnswerQueued> => {
+  queueAnswer: async (courseId: number, conceptId: number, asked: StudyAnswer): Promise<AnswerQueued> => {
+    const body = fitted(asked)
     refuseEmpty(body)
     const clientId = clientIdFor(body)
     const settled = answerSettling.wait(clientId)
@@ -412,8 +427,11 @@ export const api = {
   override: (attemptId: number) => post<Attempt>(`/api/study/attempts/${attemptId}/override`, {}),
   selfGrade: (attemptId: number, correct: boolean) => post<Attempt>(`/api/study/attempts/${attemptId}/self-grade`, { correct }),
   quiz: (courseId: number) => cached<QuizQuestion[]>(readKeys.quiz(courseId)),
-  /* the saved quiz run for this course, or null when none has been started yet. A run still
-     waiting in the outbox is newer than anything the server holds, so it is the answer */
+  /* The saved quiz run for this course, or null when none has been started yet. A run still
+     waiting in the outbox is newer than anything the server holds, so it is the answer.
+     Otherwise it is the server's whenever the server can be reached: another device may have
+     gone further, and the page writes back the whole run it was given. The copy saved here
+     stands in only when the server cannot be had. */
   quizProgress: async (courseId: number): Promise<QuizRun | null> => {
     const url = readKeys.quizProgress(courseId)
     const waiting = await outbox.waiting(url)
@@ -423,7 +441,7 @@ export const api = {
       if (res.status === 204) return null
       if (!res.ok) throw await failure(res, url)
       return readJson<QuizRun>(res, url)
-    })
+    }, { fromServer: true })
   },
   /* both resolve once the change is safe in this browser; the outbox sends it, now when the
      server can be reached and later when it cannot */

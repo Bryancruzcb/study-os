@@ -7,13 +7,14 @@ import type { LectureFor } from '../lectures'
 import { letter } from '../letter'
 import {
   breakdown, clock, defaultMinutes, isAnswered, markMock, minutesFor, navLabel, navRows, questionCount, ranOut, score,
-  setupDefaults, sittingLine, spokenTime, timeUsed, timeWarning, unanswered, unansweredLine, written,
+  setupDefaults, sittingLine, spokenTime, timeUsed, unanswered, unansweredLine, written, TIME_RAN_OUT,
   type MockAnswer, type MockRun, type SaveState,
 } from '../mock'
 import { when } from '../plan'
 import { plural } from '../plural'
 import { keyText, quizLectures } from '../quiz'
 import { readyAfter } from '../readiness'
+import { ANSWER_MAX_CHARS } from '../study'
 import { SkBlock, SkLine } from '../shell/Loading'
 import { Rail } from './QuizRail'
 import { LectureScores, MissedQuestions } from './QuizResults'
@@ -47,7 +48,8 @@ export function MockSetup({ exam, ahead, pool, courseName, last, round, busy, la
   return (
     <section className="dash-card quiz-setup" aria-labelledby="mock-title">
       <h2 id="mock-title" className="dash-title" tabIndex={-1} ref={landing}>Mock exam</h2>
-      <p className="lede">A timed sitting with no feedback until the end. It counts toward how ready you are, not toward your study schedule.</p>
+      {/* the mode's own line above already says timed, and no feedback until the end */}
+      <p className="lede">It counts toward how ready you are, not toward your study schedule.</p>
       {ahead.length > 1 ? (
         <fieldset className="quiz-fieldset">
           <legend className="field-label">Exam</legend>
@@ -118,8 +120,10 @@ function SetupNumbers({ pool, last, busy, onStart }: {
   const questions = questionCount(typed(count), pool)
   const limit = minutes === null ? defaultMinutes(questions) : minutesFor(typed(minutes), questions)
 
+  // noValidate: a number typed past the limit is held to it, and the button already says what
+  // will start. The browser's own check would refuse the very exam the button names
   return (
-    <form className="mock-numbers" onSubmit={e => { e.preventDefault(); if (!busy) onStart(questions, limit) }}>
+    <form className="mock-numbers" noValidate onSubmit={e => { e.preventDefault(); if (!busy) onStart(questions, limit) }}>
       <div className="mock-fields">
         <label className="field">
           <span className="field-label">Questions, of {pool}</span>
@@ -165,26 +169,30 @@ export function MockSitting({ exam, run, quiz, at, left, asking, landing, onAnsw
   const answer: MockAnswer = run.answers[question.id] ?? { picked: null, text: '' }
   const done = quiz.filter(q => isAnswered(run.answers[q.id])).length
   const blank = unanswered(run, quiz).length
+  // the confirmation is not a dialog, so the last blank question can be answered under it, and
+  // then there is nothing left to confirm
+  const confirming = asking && blank > 0
   const last = at === quiz.length - 1
   const prompt = useRef<HTMLElement | null>(null)
   const confirm = useRef<HTMLDivElement>(null)
   const questions = useRef<HTMLElement>(null)
 
-  // the question asked by Finish exam takes the caret, and gives it back to the prompt
-  const wasAsking = useRef(asking)
+  // The question asked by Finish exam takes the caret, and gives it back to the prompt when one
+  // of its own buttons closed it. Closed by an answer, the caret is on that answer and stays
+  const wasConfirming = useRef(confirming)
   useLayoutEffect(() => {
-    if (wasAsking.current === asking) return
-    wasAsking.current = asking
-    if (asking) confirm.current?.focus()
-    else prompt.current?.focus()
-  }, [asking])
+    if (wasConfirming.current === confirming) return
+    wasConfirming.current = confirming
+    if (confirming) confirm.current?.focus()
+    else if (document.activeElement === null || document.activeElement === document.body) prompt.current?.focus()
+  }, [confirming])
 
   // The window listener is attached once and always calls the latest handler, as the quiz's
   // does. Typing in the answer box, or with a modifier held, is left alone.
   const onKey = useRef<(e: KeyboardEvent) => void>(() => {})
   useEffect(() => {
     onKey.current = e => {
-      if (asking || e.altKey || e.ctrlKey || e.metaKey) return
+      if (confirming || e.altKey || e.ctrlKey || e.metaKey) return
       const target = e.target instanceof Element ? e.target : null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
       if (question.type === 'MC' && /^[1-9]$/.test(e.key)) {
@@ -231,7 +239,6 @@ export function MockSitting({ exam, run, quiz, at, left, asking, landing, onAnsw
           <span className="mock-clock" role="timer" aria-label={spokenTime(left)}>
             <Icon name="clock" size={16} />{clock(left)}
           </span>
-          <span className="visually-hidden" role="status">{timeWarning(left, run.minutes * 60_000)}</span>
           <div className="bar" role="progressbar" aria-label="Questions answered"
             aria-valuemin={0} aria-valuemax={quiz.length} aria-valuenow={done}>
             <span style={{ width: `${Math.round((done / quiz.length) * 100)}%` }} />
@@ -244,7 +251,7 @@ export function MockSitting({ exam, run, quiz, at, left, asking, landing, onAnsw
           <button type="button" className="btn btn--ghost btn--micro" onClick={onFinish}>Finish exam</button>
         </div>
 
-        {asking && (
+        {confirming && (
           <div className="alert mock-confirm" role="group" aria-labelledby="mock-confirm-line" tabIndex={-1} ref={confirm}>
             <p id="mock-confirm-line">{unansweredLine(blank)}</p>
             <div className="actions">
@@ -270,7 +277,7 @@ export function MockSitting({ exam, run, quiz, at, left, asking, landing, onAnsw
             </div>
           ) : (
             <div className="short-answer">
-              <textarea className="textarea" aria-label="Your answer" value={answer.text}
+              <textarea className="textarea" aria-label="Your answer" value={answer.text} maxLength={ANSWER_MAX_CHARS}
                 onChange={e => onAnswer(question, { picked: null, text: e.target.value })} />
             </div>
           )}
@@ -304,7 +311,7 @@ export function MockMarking({ run, quiz, question, review, landing, onMark }: {
   return (
     <section className="dash-card quiz-summary" aria-labelledby="mock-mark-title">
       <h2 id="mock-mark-title" className="dash-title">Mark your written answers</h2>
-      {ranOut(run) && <p className="empty">Time ran out, so the exam finished by itself.</p>}
+      {ranOut(run) && <p className="empty">{TIME_RAN_OUT}</p>}
       <p className="quiz-count" tabIndex={-1} ref={landing}>Written answer {all.indexOf(question) + 1} of {all.length}</p>
       <p className="mock-mark-prompt">{question.prompt}</p>
       <p className="your-answer">{run.answers[question.id].text.trim()}</p>
@@ -328,7 +335,7 @@ export function MockMarking({ run, quiz, question, review, landing, onMark }: {
 /* ---- the result ---- */
 
 const SAVE_ICONS: Record<SaveState, IconName> = {
-  saved: 'circle-check', sending: 'refresh-cw', waiting: 'wifi-off', refused: 'triangle-alert',
+  saved: 'circle-check', sending: 'refresh-cw', waiting: 'wifi-off', aside: 'triangle-alert', refused: 'triangle-alert',
 }
 
 /* How the mock went: the score, the time used, where the result is on its way to the account,
@@ -340,7 +347,8 @@ export function MockResult({ exam, run, quiz, reviews, lectureFor, status, after
   quiz: readonly QuizQuestion[]
   reviews: ReadonlyMap<number, QuestionReview>
   lectureFor: LectureFor
-  /* where the save stands, in a word and a sentence; retry is there when this browser could not keep it */
+  /* where the save stands, in a word and a sentence; retry is there when this browser could not
+     keep it, or the server kept failing on it */
   status: { state: SaveState; line: string; retry?: () => void }
   /* the exam's readiness with this mock counted, once the server has said; null until then */
   after: Readiness | null
@@ -356,7 +364,7 @@ export function MockResult({ exam, run, quiz, reviews, lectureFor, status, after
   return (
     <section className="dash-card quiz-summary" aria-labelledby="mock-result-title">
       <h2 id="mock-result-title" className="dash-title" tabIndex={-1} ref={landing}>Mock exam result</h2>
-      {ranOut(run) && <p className="empty">Time ran out, so the exam finished by itself.</p>}
+      {ranOut(run) && <p className="empty">{TIME_RAN_OUT}</p>}
       <div className="figures">
         <div className="figure-tile"><b>{right} / {total}</b><span>right</span></div>
         <div className="figure-tile"><b>{percent}%</b><span>score</span></div>

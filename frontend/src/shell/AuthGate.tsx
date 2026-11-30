@@ -1,7 +1,10 @@
 import { Fragment, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { Navigate, useLocation } from 'react-router-dom'
 import { api } from '../api'
 import { messageOf } from '../errors'
-import { clearInvite, getInvite, getUser, onAuthChange, setUser } from '../auth'
+import {
+  clearInvite, getInvite, getLastAccount, getUser, landsHome, markAccountShown, onAuthChange, setUser, signOutOwed,
+} from '../auth'
 import { useConnection } from '../offline/connection'
 import { AUTH_RETRY_MS } from '../offline/timing'
 import BootSkeleton from './BootSkeleton'
@@ -17,36 +20,59 @@ import ThemeToggle from './ThemeToggle'
    - a skeleton until one of those is true.
 
    The first thing the page does is ask the server whose session this is, and a check that gets
-   no answer is asked again every AUTH_RETRY_MS. Only its 401 means signed out. */
+   no answer is asked again every AUTH_RETRY_MS. Only its 401 means signed out.
+
+   A sign-out the server has not heard yet (auth.ts) is certain too. The session it would have
+   ended is still alive on the server, so the server is not asked whose it is, and an answer
+   that names the account is never used to sign it back in.
+
+   An account that is not the one this browser last showed its pages to starts on Home: the
+   address it would otherwise open on points into the last account's course. */
 export default function AuthGate({ children }: { children: ReactNode }) {
   const user = useSyncExternalStore(onAuthChange, getUser)
   const connection = useConnection()
+  const { pathname } = useLocation()
   // nobody is signed in, for certain
-  const [nobody, setNobody] = useState(false)
+  const [nobody, setNobody] = useState(signOutOwed)
   // the last check got no usable answer
   const [failing, setFailing] = useState(false)
 
   useEffect(() => {
     let current = true
     let timer: ReturnType<typeof setTimeout> | undefined
+    // goes up when the account leaves, so the answer to a check sent before then is not believed
+    let left = 0
     const check = () => {
+      const sentAt = left
       api.auth.me().then(
         name => {
-          if (!current) return
+          if (!current || sentAt !== left) return
           setFailing(false)
+          if (name !== null && signOutOwed()) {
+            // alive on the server only because the sign-out has not reached it
+            setNobody(true)
+            return
+          }
           setUser(name)
           if (name === null) setNobody(true)
         },
         () => {
-          if (!current) return
+          if (!current || sentAt !== left) return
           setFailing(true)
           timer = setTimeout(check, AUTH_RETRY_MS)
         },
       )
     }
-    check()
-    // an account that leaves (Sign out, or a 401 on any call) is as certain as the server's own answer
-    const stop = onAuthChange(() => { if (getUser() === null) setNobody(true) })
+    if (!signOutOwed()) check()
+    // An account that leaves (Sign out, or a 401 on any call) is as certain as the server's own
+    // answer, and the checking stops with it: a check still retrying must not find the session
+    // a sign-out could not end, and open the account again
+    const stop = onAuthChange(() => {
+      if (getUser() !== null) return
+      left += 1
+      clearTimeout(timer)
+      setNobody(true)
+    })
     return () => {
       current = false
       clearTimeout(timer)
@@ -54,6 +80,13 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // the address belongs to the account this browser held before, so this one goes Home first
+  const landing = user !== null && pathname !== '/' && landsHome(getLastAccount(), user)
+  useEffect(() => {
+    if (user !== null && !landing) markAccountShown(user)
+  }, [user, landing])
+
+  if (landing) return <Navigate to="/" replace />
   // a different account is a different visit: every page starts over
   if (user !== null) return <Fragment key={user}>{children}</Fragment>
   if (nobody) return <AuthForm />

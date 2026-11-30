@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, vi } from 'vitest'
-import { setUser } from '../auth'
+import { USER_KEY, getUser, setUser, signOut, signOutOwed, signOutPaid } from '../auth'
 import { newRun } from '../mock'
 import { loadRun, saveRun } from '../mockRun'
 import { ApiFailure } from '../errors'
@@ -11,7 +11,7 @@ import { packKey, packReads, setOpenCourse } from './pack'
 import { getStaleSince, read, resetStale, savedCopy } from './saved'
 import { getStore, memoryStore, setStore } from './store'
 import { forgetAccount, startSync } from './sync'
-import { OUTBOX_RETRY_MS, PACK_SETTLE_MS, PING_RETRY_MS, STALE_RETRY_MS } from './timing'
+import { OUTBOX_RETRY_MS, PACK_SETTLE_MS, PING_RETRY_MS, SIGN_OUT_RETRY_MS, STALE_RETRY_MS } from './timing'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -34,6 +34,7 @@ beforeEach(() => {
 afterEach(async () => {
   stop()
   setOpenCourse(null)
+  signOutPaid()
   setUser(null)
   await outbox.reload()
   vi.unstubAllGlobals()
@@ -204,6 +205,104 @@ test('a copy shown because the server answered with an error is asked for again 
   unhear()
 })
 
+describe('a sign-out the server did not hear', () => {
+  const logouts = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls.filter(([url]) => url === '/api/auth/logout').length
+
+  test('made with no connection, it is sent as soon as the server can be reached, and then it is owed no more', async () => {
+    const fetchMock = noNetwork()
+    vi.stubGlobal('fetch', fetchMock)
+    stop = startSync()
+    setUser('bryan')
+    await flush()
+    reportOutcome('unreachable')
+
+    signOut()
+    await flush()
+    expect(signOutOwed()).toBe(true)
+
+    // offline for a while: nothing ends the debt
+    await vi.advanceTimersByTimeAsync(PING_RETRY_MS * 3)
+    expect(signOutOwed()).toBe(true)
+
+    fetchMock.mockImplementation(async (url: string) => (url === '/api/ping' ? json({}) : new Response(null, { status: 204 })))
+    await vi.advanceTimersByTimeAsync(PING_RETRY_MS)
+    await flush()
+
+    expect(getConnection()).toBe('online')
+    expect(signOutOwed()).toBe(false)
+    expect(getUser()).toBeNull()
+  })
+
+  test('owed from an earlier visit, it is sent when this one starts, without anyone pressing anything', async () => {
+    setUser('bryan')
+    signOut()
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    stop = startSync()
+    await flush()
+
+    expect(logouts(fetchMock)).toBe(1)
+    expect(signOutOwed()).toBe(false)
+  })
+
+  test('a server that answers it with an error is asked again on a timer until it takes it', async () => {
+    setUser('bryan')
+    signOut()
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+    stop = startSync()
+    await flush()
+    expect(signOutOwed()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(SIGN_OUT_RETRY_MS)
+    expect(logouts(fetchMock)).toBe(2)
+    expect(signOutOwed()).toBe(true)
+
+    fetchMock.mockImplementation(async () => new Response(null, { status: 204 }))
+    await vi.advanceTimersByTimeAsync(SIGN_OUT_RETRY_MS)
+    await flush()
+    expect(signOutOwed()).toBe(false)
+
+    // paid: nothing more is sent
+    const sent = logouts(fetchMock)
+    await vi.advanceTimersByTimeAsync(SIGN_OUT_RETRY_MS * 3)
+    expect(logouts(fetchMock)).toBe(sent)
+  })
+
+  test('after sync is stopped it is not sent', async () => {
+    setUser('bryan')
+    signOut()
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+    stop = startSync()
+    await flush()
+    stop()
+    stop = () => {}
+    const sent = logouts(fetchMock)
+
+    await vi.advanceTimersByTimeAsync(SIGN_OUT_RETRY_MS * 3)
+
+    expect(logouts(fetchMock)).toBe(sent)
+  })
+})
+
+test('an account that changes in another tab is followed: this tab stops saving under the old name', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json(['a course'])))
+  stop = startSync()
+  setUser('alice')
+  await flush()
+
+  // in the other tab alice signs out and bob signs in; the session cookie is shared
+  localStorage.setItem(USER_KEY, 'bob')
+  window.dispatchEvent(new StorageEvent('storage', { key: USER_KEY, newValue: 'bob' }))
+  await flush()
+  await read('/api/courses/overview', async () => ['bob\'s course'])
+
+  expect(getUser()).toBe('bob')
+  expect(await getStore().keys()).toEqual(['u:bob:read:/api/courses/overview'])
+})
+
 test('after it is stopped, nothing follows the account or the connection', async () => {
   await getStore().set('u:ana:read:/k', { value: 1, savedAt: 1 })
   startSync()()
@@ -308,6 +407,25 @@ describe('the course on screen is saved for offline use', () => {
 
     expect(outbox.getState().writes).toBe(0)
     expect(asked(fetchMock).filter(url => url !== '/api/study/answer')).toEqual(packReads(1))
+  })
+
+  test('a read of the pack that is held past its limit ends that pack, and does not start it over and over', async () => {
+    // every answer comes at once but the reviews, which never arrive: a big answer on a slow line
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => (url === readKeys.reviews(1)
+      ? new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+      })
+      : Promise.resolve(json([]))))
+    await signedIn(fetchMock)
+    setOpenCourse(course)
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+
+    // one pack, cut short at the reviews
+    expect(asked(fetchMock)).toEqual(packReads(1).slice(0, packReads(1).indexOf(readKeys.reviews(1)) + 1))
+    // a slow answer to a background read says nothing about the server
+    expect(getConnection()).toBe('online')
+    expect(await getStore().get(packKey('bryan', 1))).toBeUndefined()
   })
 
   test('signing out takes the note with the rest, so the next account starts unsaved', async () => {

@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useOutletContext } from 'react-router-dom'
-import { api, type AnsweredAttempt, type Attempt, type QuestionReview, type StudyAnswer, type StudyQuestion } from '../api'
+import { api, type AnsweredAttempt, type Attempt, type Lecture, type QuestionReview, type StudyAnswer, type StudyQuestion } from '../api'
 import { ANSWER_NOT_SAVED, NOT_SAVED, cannotReach, messageOf } from '../errors'
 import Icon from '../icons'
 import { lectureOf, listedLectureNames } from '../lectures'
 import { letter } from '../letter'
 import { useConnection } from '../offline/connection'
-import { answerWrite } from '../offline/keys'
+import { useFresh } from '../offline/fresh'
+import { answerWrite, readKeys } from '../offline/keys'
 import { useOutbox } from '../offline/outbox'
 import type { CourseContext } from '../shell/CourseLayout'
 import Loading, { SkBlock, SkLine } from '../shell/Loading'
-import { markedHere, stillOpen, unanswered, unsent, withAttempt, withSettled, type AnsweredCard, type Card, type Mark, type Visit } from '../study'
+import { ANSWER_MAX_CHARS, markedHere, stillOpen, unanswered, unsent, withAttempt, withSettled, type AnsweredCard, type Card, type Mark, type Visit } from '../study'
 import { McReview, Verdict, Why } from './AnswerReview'
 import QuestionHead from './QuestionHead'
 import { useSavedReviews } from './savedReviews'
@@ -45,13 +46,16 @@ export default function StudyPage() {
   // name it. Until they load, or if they fail to, a question names its lecture from its own title
   // or its cleaned filename, which is good enough not to stop the visit over
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map())
+  const nameLectures = useCallback((lectures: Lecture[]) => setNames(listedLectureNames(lectures, course.name)), [course.name])
   useEffect(() => {
     let current = true
     api.lectures(course.id)
-      .then(lectures => { if (current) setNames(listedLectureNames(lectures, course.name)) })
+      .then(lectures => { if (current) nameLectures(lectures) })
       .catch(() => {})
     return () => { current = false }
-  }, [course.id, course.name])
+  }, [course.id, nameLectures])
+  // the list read above may be this device's saved copy; the server's, when it lands, renames
+  useFresh(readKeys.lectures(course.id), nameLectures)
   const lectureFor = (q: StudyQuestion) => lectureOf(q, names, course.name)
   // Without the server, and while answers given without it are still on their way there, the
   // page works from what this device has saved: the next question comes from the saved queue,
@@ -395,7 +399,7 @@ export default function StudyPage() {
           )}
           {live.question.type === 'SHORT_ANSWER' && !attempt && !live.marking && (
             <div className="short-answer">
-              <textarea className="textarea" aria-label="Your answer" value={text}
+              <textarea className="textarea" aria-label="Your answer" value={text} maxLength={ANSWER_MAX_CHARS}
                 disabled={submitting} onChange={e => setText(e.target.value)} />
               {/* a blank or whitespace-only answer still buys a real grader call and banks an attempt that drags the schedule */}
               <button className="btn" disabled={submitting || !text.trim()} onClick={answerShort}>Submit</button>
