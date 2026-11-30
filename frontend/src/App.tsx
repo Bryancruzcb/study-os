@@ -10,6 +10,7 @@ import BankPage from './pages/BankPage'
 import BankRoute from './pages/BankRoute'
 import DashboardPage from './pages/DashboardPage'
 import HomePage from './pages/HomePage'
+import MockPage from './pages/MockPage'
 import Practice from './pages/Practice'
 import QuizPage from './pages/QuizPage'
 import StudyPage from './pages/StudyPage'
@@ -33,10 +34,11 @@ export default function App() {
             <Route element={<Frame />}>
               <Route path="/courses/:courseId" element={<CourseLayout />}>
                 <Route index element={<Navigate to="study" replace />} />
-                {/* one Practice tab, two modes, each at its own address */}
+                {/* one Practice tab, three modes, each at its own address */}
                 <Route element={<Practice />}>
                   <Route path="study" element={<StudyPage />} />
                   <Route path="quiz" element={<QuizPage />} />
+                  <Route path="mock" element={<MockPage />} />
                 </Route>
                 <Route path="bank" element={<BankRoute />}>
                   <Route index element={<BankPage />} />

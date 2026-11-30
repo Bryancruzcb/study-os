@@ -221,6 +221,9 @@ describe('saved reads', () => {
     ['the quiz', () => api.quiz(1), readKeys.quiz(1)],
     ['quiz progress', () => api.quizProgress(1), readKeys.quizProgress(1)],
     ['the bank', () => api.bank(1), readKeys.bank(1)],
+    ['readiness', () => api.readiness(1), readKeys.readiness(1)],
+    ['an exam\'s mock exams', () => api.mocks(4), readKeys.mocks(4)],
+    ['every review in a course', () => api.reviews(1), readKeys.reviews(1)],
   ])('%s is saved under its address, and comes back from there when the network is gone', async (_what, call, key) => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json({ from: 'the server' })))
     await expect(call()).resolves.toEqual({ from: 'the server' })
@@ -344,6 +347,106 @@ describe('quiz progress', () => {
     expect(outbox.getState().dropped).toEqual(['Study OS could not sync your quiz progress. That course was deleted.'])
     await vi.waitFor(async () => expect(await savedCopy(readKeys.quizProgress(1))).toBeUndefined())
     outbox.dismissDropped()
+  })
+})
+
+describe('a mock exam result', () => {
+  const body = {
+    startedAt: '2026-11-21T18:00:00.000Z', finishedAt: '2026-11-21T18:27:40.000Z', minutes: 30,
+    answers: [
+      { questionId: 501, picked: 2, text: null, correct: null },
+      { questionId: 502, picked: null, text: 'a child process', correct: true },
+    ],
+  }
+  const mockId = '2f1c7d1e-58a3-4c0e-9a55-0d4c8f1b2a77'
+  const saved = { id: mockId, examId: 3, startedAt: body.startedAt, finishedAt: body.finishedAt, minutes: 30, total: 2, correct: 2, percent: 100 }
+  const readiness = [{ examId: 3, percent: 72, topics: 4, secure: 2, shaky: 2, weak: 0, notStarted: 0, weakest: [], mocks: 1, lastMock: null }]
+
+  /* the server: the PUT saves the mock, and the two reads that follow it answer with it counted */
+  const server = () => vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') return json(saved)
+    return json(url === readKeys.readiness(1) ? readiness : [saved])
+  })
+
+  beforeEach(() => {
+    setUser('bryan')
+    document.cookie = 'XSRF-TOKEN=token-one; path=/'
+  })
+
+  test('the exam\'s addresses are the ones the server serves', () => {
+    expect(readKeys.readiness(1)).toBe('/api/courses/1/readiness')
+    expect(readKeys.mocks(3)).toBe('/api/exams/3/mocks')
+    expect(readKeys.reviews(1)).toBe('/api/courses/1/reviews')
+  })
+
+  test('saving resolves once it is kept, goes out as a PUT under the id the page chose, and settles with the readiness read again', async () => {
+    const fetchMock = server()
+    vi.stubGlobal('fetch', fetchMock)
+    const heard = vi.fn()
+    const stop = onFresh(readKeys.readiness(1), heard)
+
+    const saving = await api.saveMock(1, 3, mockId, body)
+    await expect(saving.settled).resolves.toEqual({ saved: true, mock: saved, readiness })
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`/api/exams/3/mocks/${mockId}`)
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(init.body as string)).toEqual(body)
+    expect(new Headers(init.headers).get('X-XSRF-TOKEN')).toBe('token-one')
+    expect(outbox.getState().writes).toBe(0)
+    // the dashboard, if it is open, hears the new figure, and the next read finds it saved
+    expect(heard).toHaveBeenCalledExactlyOnceWith(readiness)
+    expect((await savedCopy(readKeys.readiness(1)))?.value).toEqual(readiness)
+    expect((await savedCopy(readKeys.mocks(3)))?.value).toEqual([saved])
+    stop()
+  })
+
+  test('with no connection it is kept in the outbox, counted by its answers, and saved when the server is back', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    reportOutcome('unreachable')
+
+    const saving = await api.saveMock(1, 3, mockId, body)
+    const settled = vi.fn()
+    void saving.settled.then(settled)
+    await outbox.drain()
+    expect(outbox.getState()).toMatchObject({ writes: 1, answers: 2, stalled: true })
+    expect(settled).not.toHaveBeenCalled()
+
+    const fetchMock = server()
+    vi.stubGlobal('fetch', fetchMock)
+    await outbox.drain()
+    await expect(saving.settled).resolves.toMatchObject({ saved: true, mock: saved })
+    expect(fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')).toHaveLength(1)
+    expect(outbox.getState().writes).toBe(0)
+  })
+
+  test('handing the same mock over twice leaves one write, so a retry never saves it twice', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    reportOutcome('unreachable')
+    await api.saveMock(1, 3, mockId, body)
+    await api.saveMock(1, 3, mockId, body)
+    expect(outbox.getState().writes).toBe(1)
+  })
+
+  test('a mock that is saved although its readiness cannot be read again still settles as saved', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url: string, init?: RequestInit) =>
+      (init?.method === 'PUT' ? json(saved) : json({ error: 'no' }, 500))))
+    const saving = await api.saveMock(1, 3, mockId, body)
+    await expect(saving.settled).resolves.toEqual({ saved: true, mock: saved, readiness: null })
+  })
+
+  test('a mock the server refuses is dropped, reported in the banner, and settles with the reason', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => json({ error: 'A mock exam asks each question once.' }, 400)))
+    const saving = await api.saveMock(1, 3, mockId, body)
+    await expect(saving.settled).resolves.toEqual({ saved: false, reason: 'A mock exam asks each question once.' })
+    expect(outbox.getState().dropped).toEqual(['Study OS could not sync a mock exam. A mock exam asks each question once.'])
+    expect(outbox.getState().writes).toBe(0)
+    outbox.dismissDropped()
+  })
+
+  test('with nobody signed in there is nowhere to keep it, and the page is told', async () => {
+    setUser(null)
+    await expect(api.saveMock(1, 3, mockId, body)).rejects.toThrow('Your sign-in ended. Sign in again.')
   })
 })
 

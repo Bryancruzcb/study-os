@@ -2,49 +2,21 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useOutletContext } from 'react-router-dom'
 import { api, type Exam, type QuestionReview, type QuizQuestion } from '../api'
 import { messageOf } from '../errors'
-import { dayLabel } from '../dates'
 import Icon from '../icons'
-import { lectureNames, lectureOf } from '../lectures'
+import { lectureNames, lectureOf, type LectureFor } from '../lectures'
 import { letter } from '../letter'
-import { leadExam, when } from '../plan'
+import { leadExam } from '../plan'
 import { plural } from '../plural'
-import { asked, buildQuiz, byLecture, clearLocalRun, shuffle, takeLocalRun, tally, topicRows, type QuizAnswer, type QuizRun, type TopicRow } from '../quiz'
+import { asked, buildQuiz, byLecture, clearLocalRun, keyText, quizLectures, shuffle, takeLocalRun, tally, topicRows, type QuizAnswer, type QuizRun } from '../quiz'
 import type { CourseContext } from '../shell/CourseLayout'
 import Loading, { SkBlock, SkLine } from '../shell/Loading'
 import { citation, slideHref } from '../source'
 import { McReview, Why } from './AnswerReview'
+import { Rail, RailTopics } from './QuizRail'
+import { LectureScores, MissedQuestions } from './QuizResults'
 
 // the shorter quizzes on offer, each shown only when the chosen lectures hold more questions than it asks
 const LENGTHS = [50, 25, 10]
-
-interface Lecture {
-  id: number
-  name: string
-  questions: number
-}
-
-/* a row's lecture by the name the quiz gives it, from the row's file; null when it has none */
-type LectureFor = (row: { lecture: string | null; lectureTitle?: string | null }) => string | null
-
-/* the course's lectures as the quiz sees them, from its questions, in lecture order */
-function lecturesOf(questions: readonly QuizQuestion[], courseName: string): Lecture[] {
-  const names = lectureNames(questions, courseName)
-  const lectures = new Map<number, Lecture>()
-  for (const q of questions) {
-    const name = (q.lecture && names.get(q.lecture)) || `Lecture ${q.lectureId}`
-    const lecture = lectures.get(q.lectureId) ?? { id: q.lectureId, name, questions: 0 }
-    lecture.questions++
-    lectures.set(q.lectureId, lecture)
-  }
-  return [...lectures.values()]
-}
-
-/* the right answer in words: the keyed option with its letter, or the model answer */
-function keyText(question: QuizQuestion, review: QuestionReview): string {
-  if (question.type === 'SHORT_ANSWER') return review.modelAnswer ?? 'No model answer.'
-  const i = review.correctIndex
-  return i != null && question.options[i] != null ? `${letter(i)}: ${question.options[i]}` : 'No answer key.'
-}
 
 /* Quiz mode: every question in the course, from every topic, shuffled into one quiz. After each
    answer the page shows why every option is right or wrong, drawn from the slides, with a diagram
@@ -317,8 +289,17 @@ export default function QuizPage() {
 
       {running && run && onScreen && (
         <div className="quiz-desk">
-          <Rail lectureFor={lectureFor} exam={leadExam(exams)} rows={topicRows(run, quiz, onScreen.id)}
-            right={right} missed={count - right} left={quiz.length - count} canOpenSlide={slide !== null} />
+          {/* the quiz at a glance, beside the question: the nearest exam, the score so far, and
+              every topic the quiz covers with its lecture, its slides and how it has gone */}
+          <Rail title="This quiz" exam={leadExam(exams)}
+            line={`${right} right · ${count - right} missed · ${quiz.length - count} to go`}
+            bar={[
+              { className: 'is-right', share: right / quiz.length },
+              { className: 'is-missed', share: (count - right) / quiz.length },
+            ]}>
+            <RailTopics rows={topicRows(run, quiz, onScreen.id)} lectureFor={lectureFor} />
+            {slide !== null && <p className="quiz-hint">Press <kbd>O</kbd> to open the slide</p>}
+          </Rail>
 
           <div className="quiz-main">
             <div className="quiz-top">
@@ -397,63 +378,6 @@ export default function QuizPage() {
   )
 }
 
-/* The quiz at a glance, beside the question: the nearest exam, the score so far, and every topic
-   the quiz covers with its lecture, its slides and how it has gone. */
-function Rail({ lectureFor, exam, rows, right, missed, left, canOpenSlide }: {
-  // a lecture by the name the quiz gives it everywhere
-  lectureFor: LectureFor
-  exam: Exam | null
-  rows: TopicRow[]
-  right: number
-  missed: number
-  left: number
-  canOpenSlide: boolean
-}) {
-  const total = right + missed + left
-  return (
-    <aside className="quiz-rail" aria-label="This quiz">
-      {exam && (
-        <div className="quiz-exam">
-          <span className="quiz-exam-icon" aria-hidden="true"><Icon name="calendar" /></span>
-          <span className="quiz-exam-text">
-            <b>{exam.name} {when(exam)}</b>
-            <span>{dayLabel(exam.date)} · covers {plural(exam.lectureIds.length, 'lecture')}</span>
-          </span>
-        </div>
-      )}
-      <section className="quiz-score" aria-labelledby="quiz-score-title">
-        <h2 id="quiz-score-title" className="quiz-rail-title">This quiz</h2>
-        <p className="quiz-score-line">{right} right · {missed} missed · {left} to go</p>
-        <div className="quiz-score-bar" aria-hidden="true">
-          <span className="is-right" style={{ width: `${(right / total) * 100}%` }} />
-          <span className="is-missed" style={{ width: `${(missed / total) * 100}%` }} />
-        </div>
-      </section>
-      <ol className="quiz-topics" aria-label="Topics in this quiz">
-        {rows.map(row => {
-          const state = row.answered === 0 ? 'todo' : row.right < row.answered ? 'missed' : 'right'
-          const where = citation(lectureFor(row), row.pages)
-          return (
-            <li key={row.conceptId} className={`quiz-topic is-${state}${row.current ? ' is-current' : ''}`}
-              aria-current={row.current ? 'step' : undefined}>
-              {state === 'todo'
-                ? <span className="quiz-topic-todo" role="img" aria-label="Not asked yet" />
-                : <Icon name={state === 'right' ? 'check' : 'x'} size={16} role="img"
-                    aria-hidden={undefined} aria-label={state === 'right' ? 'Right so far' : 'Missed'} />}
-              <span className="quiz-topic-text">
-                <span className="quiz-topic-name">{row.topic}</span>
-                {where && <span className="quiz-topic-where">{where}{row.current ? ' · on now' : ''}</span>}
-              </span>
-              <span className="quiz-topic-count">{row.answered} of {row.asked}</span>
-            </li>
-          )
-        })}
-      </ol>
-      {canOpenSlide && <p className="quiz-hint">Press <kbd>O</kbd> to open the slide</p>}
-    </aside>
-  )
-}
-
 /* Picks what the quiz covers: the lectures, all of them to start with, and how many questions. */
 function Setup({ courseName, questions, landing, onStart }: {
   courseName: string
@@ -461,7 +385,7 @@ function Setup({ courseName, questions, landing, onStart }: {
   landing: (el: HTMLElement | null) => void
   onStart: (order: number[]) => void
 }) {
-  const lectures = useMemo(() => lecturesOf(questions, courseName), [questions, courseName])
+  const lectures = useMemo(() => quizLectures(questions, courseName), [questions, courseName])
   const [picked, setPicked] = useState(() => new Set(lectures.map(l => l.id)))
   const [length, setLength] = useState<number | null>(null)
   const pool = lectures.filter(l => picked.has(l.id)).reduce((sum, l) => sum + l.questions, 0)
@@ -583,33 +507,9 @@ function Summary({ run, quiz, lectureFor, reviews, loadReview, landing, onRetake
         <div className="figure-tile"><b>{pct}%</b><span>score</span></div>
       </div>
       {left > 0 && <p className="empty">Ended with {plural(left, 'question')} unanswered, which the score leaves out.</p>}
-      {lectures.length > 0 && (
-        <>
-          <h3>By lecture, weakest first</h3>
-          <ul className="quiz-scores">
-            {lectures.map(score => (
-              <li key={score.lecture ?? ''}>
-                <span className="quiz-score-name">{lectureFor(score) ?? 'Unknown lecture'}</span>
-                <span className="count">{score.right} / {score.answered}</span>
-                <div className="bar" aria-hidden="true">
-                  <span style={{ width: `${Math.round((score.right / score.answered) * 100)}%` }} />
-                </div>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {missed.length > 0 && (
-        <>
-          <h3>Missed questions</h3>
-          <ul className="quiz-missed">
-            {missed.map(q => (
-              <Missed key={q.id} question={q} lecture={lectureFor(q)} answer={run.answers[q.id]} review={reviews[q.id]}
-                loadReview={loadReview} />
-            ))}
-          </ul>
-        </>
-      )}
+      <LectureScores scores={lectures} lectureFor={lectureFor} />
+      <MissedQuestions missed={missed} answers={run.answers} lectureFor={lectureFor}
+        reviewOf={id => reviews[id]} loadReview={loadReview} />
       <div className="actions">
         {missed.length > 0 && (
           <button className="btn" onClick={() => onRetake(missed.map(q => q.id))}>
@@ -619,43 +519,5 @@ function Summary({ run, quiz, lectureFor, reviews, loadReview, landing, onRetake
         <button className={missed.length > 0 ? 'btn btn--secondary' : 'btn'} onClick={onNew}>New quiz</button>
       </div>
     </section>
-  )
-}
-
-/* a missed question, closed until opened; its explanation loads the first time it opens */
-function Missed({ question, lecture, answer, review, loadReview }: {
-  question: QuizQuestion
-  lecture: string | null
-  answer: QuizAnswer
-  review: QuestionReview | undefined
-  loadReview: (id: number) => void
-}) {
-  const [open, setOpen] = useState(false)
-
-  useEffect(() => {
-    if (open && !review) loadReview(question.id)
-  }, [open, review, question.id, loadReview])
-
-  const yours = answer.picked !== null
-    ? `You picked ${letter(answer.picked)}: ${question.options[answer.picked]}`
-    : answer.text ? `You wrote: ${answer.text}` : 'You marked this one wrong.'
-
-  return (
-    <li>
-      <details className="answer-review" onToggle={e => setOpen(e.currentTarget.open)}>
-        <summary>{question.prompt}</summary>
-        <div className="quiz-missed-body">
-          <p className="verdict-note">{yours}</p>
-          {review ? (
-            <>
-              <p className="answer-key"><span>{question.type === 'MC' ? 'Right answer' : 'Model answer'}</span>{keyText(question, review)}</p>
-              <Why question={question} lecture={lecture} review={review} />
-            </>
-          ) : (
-            open && <p className="empty">Loading why…</p>
-          )}
-        </div>
-      </details>
-    </li>
   )
 }

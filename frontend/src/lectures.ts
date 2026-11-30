@@ -125,6 +125,9 @@ export function lectureOf(row: { lecture: string | null; lectureTitle?: string |
   return names.get(row.lecture) ?? lectureName(row.lecture, courseName, row.lectureTitle, [])
 }
 
+/* a row's lecture by the name a page gives it everywhere, from the row's file; null when it has none */
+export type LectureFor = (row: { lecture: string | null; lectureTitle?: string | null }) => string | null
+
 /* The first keyword the title contains picks the icon; a title that matches none gets the
    open book. Order matters where two could match: "Condition Variables and Semaphores" is
    about waiting, so it is a cone before it is a lock. */

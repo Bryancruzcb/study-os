@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { api, type Exam, type ExamInput, type Lecture } from '../api'
+import { api, type Exam, type ExamInput, type Lecture, type Readiness } from '../api'
 import { messageOf } from '../errors'
 import { useFresh } from '../offline/fresh'
 import { readKeys } from '../offline/keys'
@@ -8,6 +8,8 @@ import Icon from '../icons'
 import { lectureName } from '../lectures'
 import { coverage, dueClause, headline, leadExam, outlook, todayLine, when } from '../plan'
 import { plural } from '../plural'
+import { forExam, readyLine, type ReadinessState } from '../readiness'
+import { ExamReadiness } from './Readiness'
 
 /* The head of the dashboard: the nearest exam, what today holds for it in one line, the
    button that starts the work, and the course's other exams under it. Adding, moving or
@@ -17,8 +19,12 @@ import { plural } from '../plural'
    dueToday is the course's due count, empty says whether the course has no concepts yet
    (null while the page is still finding out), start is the page's main button and children
    are the figures that sit under the buttons. lecturesLanded moves when an upload finishes:
-   a new lecture joins the nearest exam ahead, so the exams and lectures load again. */
-export default function Exams({ courseId, courseName, onChange, lecturesLanded = 0, dueToday = 0, empty = false, start, children }: {
+   a new lecture joins the nearest exam ahead, so the exams and lectures load again.
+
+   readiness is how ready the student is for each exam ahead, which the page loads beside this:
+   the nearest exam shows its figure and the way into a mock exam, the others one line each. Left
+   out, none of that shows. onLead hears which exam leads, once the exams are known. */
+export default function Exams({ courseId, courseName, onChange, lecturesLanded = 0, dueToday = 0, empty = false, start, children, readiness, onLead }: {
   courseId: number
   // the course's name, which a lecture's filename may start with
   courseName: string
@@ -28,6 +34,8 @@ export default function Exams({ courseId, courseName, onChange, lecturesLanded =
   empty?: boolean | null
   start?: ReactNode
   children?: ReactNode
+  readiness?: ReadinessState
+  onLead?: (exam: Exam | null) => void
 }) {
   const [exams, setExams] = useState<Exam[] | null>(null)
   const [lectures, setLectures] = useState<Lecture[]>([])
@@ -63,6 +71,13 @@ export default function Exams({ courseId, courseName, onChange, lecturesLanded =
   useFresh(readKeys.exams(courseId), setExams)
   useFresh(readKeys.lectures(courseId), setLectures)
 
+  const lead = exams ? leadExam(exams) : null
+  // the card beside the plan is the nearest exam's, so the page hears which one that is; a
+  // failed load has none
+  useEffect(() => {
+    if (exams !== null || error !== null) onLead?.(lead)
+  }, [exams, error, lead, onLead])
+
   function close() {
     landOnHeading.current = true
     setEditing(null)
@@ -78,7 +93,6 @@ export default function Exams({ courseId, courseName, onChange, lecturesLanded =
   // shape of what lands
   if ((exams === null && error === null) || empty === null) return <PlanSkeleton />
 
-  const lead = exams ? leadExam(exams) : null
   const others = (exams ?? []).filter(exam => exam !== lead)
   // a new exam starts with the lectures no exam covers yet: the midterm takes what is uploaded,
   // and a later final takes what came after it
@@ -123,6 +137,7 @@ export default function Exams({ courseId, courseName, onChange, lecturesLanded =
           onCancel={close} setError={setError} />
       )}
       {lead && editing === lead.id && form(lead)}
+      {lead && readiness !== undefined && !empty && <ExamReadiness exam={lead} state={readiness} />}
       {children}
       {others.length > 0 && (
         <div className="other-exams">
@@ -135,6 +150,7 @@ export default function Exams({ courseId, courseName, onChange, lecturesLanded =
                     <div className="exam-head">
                       <p className="exam-name">{exam.name}</p>
                       <p className="exam-when">{dayLabel(exam.date)} · {when(exam)}</p>
+                      <ExamReady readiness={forExam(readiness, exam.id)} />
                       {editing === null && (
                         <button className="btn btn--ghost btn--micro" aria-label={`Edit ${exam.name}`}
                           onClick={() => setEditing(exam.id)}>Edit</button>
@@ -156,6 +172,11 @@ export default function Exams({ courseId, courseName, onChange, lecturesLanded =
       )}
     </section>
   )
+}
+
+/* "68% ready" on the line of an exam that is not the nearest; a past exam has no figure */
+function ExamReady({ readiness }: { readiness: Readiness | null }) {
+  return readiness && <p className="exam-ready">{readyLine(readiness)}</p>
 }
 
 /* the line under the headline: how the day's work adds up, and how the plan runs to the exam */

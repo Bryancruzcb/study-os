@@ -687,6 +687,136 @@
   font-weight: 700;
 }
 
+/* ---- how ready for an exam ------------------------------------------------------ */
+
+/* under the plan's buttons: the figure, its bar and counts, the last mock exam, the way into one */
+.plan-ready {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: stretch;
+  gap: 12px;
+  margin-top: 32px;
+}
+
+/* the meter itself, which a mock exam's result shows too */
+.ready {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 10px;
+  max-width: 460px;
+}
+
+.ready-figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+.ready-figure b {
+  font-family: var(--font-display);
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* four parts, best first, with the path's 2px gaps between them */
+.ready-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+}
+
+.ready-bar > span {
+  flex-basis: 0;
+}
+
+.fill-secure {
+  background: var(--mastery-right);
+}
+
+/* half the green: a shaky topic counts as half, and the stripes tell it from a secure one
+   without leaning on a second colour */
+.fill-shaky {
+  background: repeating-linear-gradient(135deg, var(--mastery-right) 0 4px, var(--mastery-track) 4px 8px);
+}
+
+.ready-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ready-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.k-secure {
+  color: var(--ok);
+}
+
+.k-shaky {
+  color: var(--ink-soft);
+}
+
+.ready-note {
+  margin: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+
+.ready-how {
+  margin-top: 0;
+}
+
+.ready-how p {
+  max-width: 52ch;
+}
+
+/* "68% ready" on the line of an exam that is not the nearest */
+.exam-ready {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+
+/* a shaky topic is not an error, so it does not wear the flag colour a weak one does */
+.focus-score.is-shaky {
+  color: var(--ink-soft);
+}
+
+.ready-sk-figure {
+  width: 180px;
+  height: 40px;
+}
+
+.ready-sk-bar {
+  height: 10px;
+  border-radius: var(--radius-pill);
+}
+
+.ready-sk-legend {
+  width: 80%;
+  height: 21px;
+}
+
 /* ---- states ------------------------------------------------------------------- */
 
 .notice {
