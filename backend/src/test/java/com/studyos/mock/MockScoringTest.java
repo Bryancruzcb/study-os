@@ -61,6 +61,18 @@ class MockScoringTest {
     }
 
     @Test
+    void aMockCannotHaveStartedBeforeBrowsersCountTime() {
+        String sentence = "A mock exam's times cannot be before 1970.";
+        Instant longAgo = Instant.parse("-100000-01-01T00:00:00Z");
+        assertThat(refusal(longAgo, FINISH, 30, answers(1))).contains(sentence);
+        assertThat(refusal(longAgo, longAgo.plusSeconds(1200), 30, answers(1))).contains(sentence);
+        assertThat(refusal(Instant.EPOCH.minusMillis(1), FINISH, 30, answers(1))).contains(sentence);
+        assertThat(refusal(Instant.MIN, FINISH, 30, answers(1))).contains(sentence);
+        // a device whose clock was never set counts from 1970, and its mock is still saved
+        assertThat(refusal(Instant.EPOCH, Instant.EPOCH.plusSeconds(1200), 30, answers(1))).isEmpty();
+    }
+
+    @Test
     void theTimeLimitIsOneToSixHundredMinutes() {
         String sentence = "A mock exam's time limit is 1 to 600 minutes.";
         assertThat(refusal(START, FINISH, null, answers(1))).contains(sentence);
@@ -100,6 +112,12 @@ class MockScoringTest {
             .contains("A written answer is 8000 characters at most.");
         assertThat(refusal(START, FINISH, 30, List.of(written(502, "a".repeat(8000), true)))).isEmpty();
         assertThat(refusal(START, FINISH, 30, List.of(written(502, null, null)))).isEmpty();
+    }
+
+    @Test
+    void aWrittenAnswerCannotHoldTheOneCharacterTheDatabaseRefuses() {
+        assertThat(refusal(START, FINISH, 30, List.of(picked(501, 1), written(502, "a\u0000b", true))))
+            .contains("A written answer cannot contain a null character.");
     }
 
     // ---- marking ----------------------------------------------------------------------------------

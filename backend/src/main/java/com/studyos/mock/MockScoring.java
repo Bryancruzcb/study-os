@@ -50,6 +50,11 @@ public final class MockScoring {
         if (finishedAt.isBefore(startedAt)) {
             return Optional.of("A mock exam cannot finish before it starts.");
         }
+        // No browser reports a time before 1970, and the database cannot hold one from far enough back.
+        // The finish is not before the start, so the start is the only one to check.
+        if (startedAt.isBefore(Instant.EPOCH)) {
+            return Optional.of("A mock exam's times cannot be before 1970.");
+        }
         if (minutes == null || minutes < 1 || minutes > MINUTES_MAX) {
             return Optional.of("A mock exam's time limit is 1 to " + MINUTES_MAX + " minutes.");
         }
@@ -66,6 +71,10 @@ public final class MockScoring {
             }
             if (answer.text() != null && answer.text().length() > TEXT_MAX) {
                 return Optional.of("A written answer is " + TEXT_MAX + " characters at most.");
+            }
+            // Postgres holds every character in a text column but this one
+            if (answer.text() != null && answer.text().indexOf('\u0000') >= 0) {
+                return Optional.of("A written answer cannot contain a null character.");
             }
         }
         return Optional.empty();

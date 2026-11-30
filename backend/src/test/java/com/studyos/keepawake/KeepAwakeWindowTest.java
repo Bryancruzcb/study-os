@@ -69,6 +69,47 @@ class KeepAwakeWindowTest {
         assertThat(allDay.contains(at("23:59:00", ZoneOffset.UTC), ZoneOffset.UTC)).isFalse();
     }
 
+    // ---- all day ----------------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {"00:00:00", "00:00:01", "06:59:59", "12:00:00", "23:59:00", "23:59:59"})
+    void midnightToTwentyFourHoursHoldsTheWholeDay(String time) {
+        KeepAwakeWindow allDay = KeepAwakeWindow.parse("00:00-24:00");
+        assertThat(allDay.contains(at(time, ZoneOffset.UTC), ZoneOffset.UTC)).isTrue();
+        assertThat(allDay.contains(at(time, LOS_ANGELES), LOS_ANGELES)).isTrue();
+    }
+
+    @Test
+    void allDayLeavesOutNotEvenTheLastInstantBeforeMidnight() {
+        KeepAwakeWindow allDay = KeepAwakeWindow.parse("00:00-24:00");
+        Instant lastInstant = LocalDate.of(2026, 11, 21).atTime(LocalTime.MAX).toInstant(ZoneOffset.UTC);
+        assertThat(allDay.contains(lastInstant, ZoneOffset.UTC)).isTrue();
+        assertThat(allDay.contains(lastInstant.plusNanos(1), ZoneOffset.UTC)).isTrue();
+    }
+
+    @Test
+    void allDayIsNotTheOffSwitch() {
+        // equal ends hold nothing, so the whole day has to be written with 24:00 as its end
+        assertThat(KeepAwakeWindow.parse("00:00-24:00")).isNotEqualTo(KeepAwakeWindow.parse("00:00-00:00"));
+        assertThat(KeepAwakeWindow.parse("00:00-00:00").contains(at("12:00:00", ZoneOffset.UTC), ZoneOffset.UTC))
+            .isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "06:59:59, false",
+        "07:00:00, true",
+        "23:59:59, true",
+        "00:00:00, false",
+    })
+    void anEndOfTwentyFourHoursIsTheEndOfTheDay(String time, boolean inside) {
+        KeepAwakeWindow untilMidnight = KeepAwakeWindow.parse("07:00-24:00");
+        assertThat(untilMidnight.contains(at(time, ZoneOffset.UTC), ZoneOffset.UTC)).isEqualTo(inside);
+        // the same hours as an end of 00:00, which already ran to midnight
+        assertThat(KeepAwakeWindow.parse("07:00-00:00").contains(at(time, ZoneOffset.UTC), ZoneOffset.UTC))
+            .isEqualTo(inside);
+    }
+
     @Test
     void theTimeIsReadOnTheZonesClockNotTheServers() {
         KeepAwakeWindow hosted = KeepAwakeWindow.parse("07:00-01:00");
@@ -101,8 +142,8 @@ class KeepAwakeWindowTest {
 
     @ParameterizedTest
     @NullSource
-    @ValueSource(strings = {"", "  ", "07:00", "07:00-", "-01:00", "07:00-01:00-03:00", "7-1", "07:00-24:00",
-        "07:60-01:00", "morning-night", "07:00 to 01:00"})
+    @ValueSource(strings = {"", "  ", "07:00", "07:00-", "-01:00", "07:00-01:00-03:00", "7-1", "24:00-07:00",
+        "24:00-24:00", "07:00-24:01", "07:00-25:00", "07:60-01:00", "morning-night", "07:00 to 01:00"})
     void anythingElseIsRefusedWithTheTextThatWasGiven(String text) {
         assertThatThrownBy(() -> KeepAwakeWindow.parse(text))
             .isInstanceOf(IllegalArgumentException.class)

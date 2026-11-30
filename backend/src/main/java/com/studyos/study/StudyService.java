@@ -12,8 +12,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class StudyService {
@@ -132,8 +134,8 @@ public class StudyService {
     @Transactional
     public Attempt override(Long attemptId) {
         Attempt a = attemptRepo.findById(attemptId).orElseThrow();
-        if (a.verdict == Verdict.PENDING) throw new IllegalStateException("resolve PENDING via self-grade");
-        requireLatestAttemptForConcept(a, "overridden");
+        if (a.verdict == Verdict.PENDING) throw conflict("That answer has not been marked yet. Mark it yourself first.");
+        requireLatestAttemptForConcept(a);
         Long conceptId = a.question.concept.id;
         ReviewState rs = reviewStateRepo.findByConceptId(conceptId).orElseThrow();
         // revert to the snapshot taken when this attempt's schedule update was applied
@@ -157,8 +159,8 @@ public class StudyService {
     @Transactional
     public Attempt selfGrade(Long attemptId, boolean correct) {
         Attempt a = attemptRepo.findById(attemptId).orElseThrow();
-        if (a.verdict != Verdict.PENDING) throw new IllegalStateException("only PENDING attempts can be self-graded");
-        requireLatestAttemptForConcept(a, "self-graded");
+        if (a.verdict != Verdict.PENDING) throw conflict("That answer is already marked.");
+        requireLatestAttemptForConcept(a);
         a.verdict = correct ? Verdict.CORRECT : Verdict.INCORRECT;
         a.score = correct ? 1.0 : 0.0;
         applySchedule(a, correct);
@@ -171,12 +173,16 @@ public class StudyService {
      * a stale snapshot, so the newer attempt's revert would then discard it. One method, so the two
      * callers cannot drift apart about which attempts they will act on.
      */
-    private void requireLatestAttemptForConcept(Attempt a, String action) {
+    private void requireLatestAttemptForConcept(Attempt a) {
         Attempt latest = attemptRepo
             .findTopByQuestionConceptIdOrderByCreatedAtDesc(a.question.concept.id).orElseThrow();
-        if (!latest.id.equals(a.id)) {
-            throw new IllegalStateException("only the concept's most recent attempt can be " + action);
-        }
+        if (!latest.id.equals(a.id)) throw conflict("Only the newest answer on a topic can be changed.");
+    }
+
+    /* The attempt is not in a state the request can act on. That is a 409 with the reason, not a fault:
+       the id alone decides it, and a fault would tell the page to send the same request again. */
+    private static ResponseStatusException conflict(String sentence) {
+        return new ResponseStatusException(HttpStatus.CONFLICT, sentence);
     }
 
     /** Snapshot the concept's ReviewState onto the attempt, then apply SM-2. Reused by grading paths. */

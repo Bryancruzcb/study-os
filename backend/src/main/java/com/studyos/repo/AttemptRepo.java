@@ -23,9 +23,16 @@ public interface AttemptRepo extends JpaRepository<Attempt, Long> {
     List<Long> findGradedConceptIdsByCourseId(Long courseId, Verdict notGraded);
     void deleteByQuestionConceptMaterialId(Long materialId);
 
-    // the answer one account saved under a browser's id; another account's copy of the id is not found
-    Optional<Attempt> findByClientIdAndQuestionConceptCourseOwnerId(UUID clientId, Long ownerId);
-    boolean existsByClientId(UUID clientId);
+    // The answer saved under a browser's id, whoever saved it, and the account its course belongs to.
+    // One read on purpose: whether the id is free, the caller's or someone else's is decided from it alone.
+    @Query("select a as attempt, o.id as ownerId from Attempt a join a.question.concept.course c"
+        + " left join c.owner o where a.clientId = ?1")
+    Optional<Held> findHeldByClientId(UUID clientId);
+
+    interface Held {
+        Attempt getAttempt();
+        Long getOwnerId();
+    }
 
     // Every answer in a course as the readiness figure reads it: which topic, when, and how it was
     // judged. Four columns a row, so a course's whole history is one light read and not a query per topic.

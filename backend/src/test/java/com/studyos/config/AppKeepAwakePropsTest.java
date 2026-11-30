@@ -39,6 +39,12 @@ class AppKeepAwakePropsTest {
     }
 
     @Test
+    void theWholeDayIsAWindowTheSettingsTake() {
+        AppKeepAwakeProps allDay = new AppKeepAwakeProps("https://study.example", "00:00-24:00", LOS_ANGELES, TEN_MINUTES);
+        assertThat(allDay.hours()).isEqualTo(KeepAwakeWindow.parse("00:00-24:00"));
+    }
+
+    @Test
     void aMistypedSettingStopsTheStartWithTheReason() {
         assertThatThrownBy(() -> new AppKeepAwakeProps("", "7am-1am", LOS_ANGELES, TEN_MINUTES))
             .isInstanceOf(IllegalArgumentException.class)

@@ -66,21 +66,30 @@ public class Owned {
      * The answer this account already saved under an id its browser chose, or empty when the id is new.
      * An id that another account's answer holds is a 404: it can never be saved here, and the other
      * account's answer must not come back in its place.
+     *
+     * <p>One read decides all three. Two reads, one for "mine" and one for "anyone's", let a second copy
+     * of the caller's own answer commit between them, and that copy was then answered 404 though it was
+     * saved.
      */
     public Optional<Attempt> attemptByClientId(Long ownerId, UUID clientId) {
-        Optional<Attempt> mine = attempts.findByClientIdAndQuestionConceptCourseOwnerId(clientId, ownerId);
-        if (mine.isEmpty() && attempts.existsByClientId(clientId)) throw notFound();
-        return mine;
+        Optional<AttemptRepo.Held> held = attempts.findHeldByClientId(clientId);
+        if (held.isPresent() && !ownerId.equals(held.get().getOwnerId())) throw notFound();
+        return held.map(AttemptRepo.Held::getAttempt);
     }
 
     /**
      * The mock already saved under an id for this exam of this account, or empty when the id is new.
-     * An id saved under any other exam, the account's own or someone else's, is a 404.
+     * An id saved under any other exam, the account's own or someone else's, is a 404. One read decides
+     * it, for the same reason as an answer's id.
      */
     public Optional<MockExam> mock(Long ownerId, Long examId, UUID mockId) {
-        Optional<MockExam> mine = mockExams.findByIdAndExamIdAndExamCourseOwnerId(mockId, examId, ownerId);
-        if (mine.isEmpty() && mockExams.existsById(mockId)) throw notFound();
-        return mine;
+        Optional<MockExamRepo.Held> held = mockExams.findHeldById(mockId);
+        if (held.isPresent() && !isThisExamOf(held.get(), ownerId, examId)) throw notFound();
+        return held.map(MockExamRepo.Held::getMock);
+    }
+
+    private static boolean isThisExamOf(MockExamRepo.Held held, Long ownerId, Long examId) {
+        return ownerId.equals(held.getOwnerId()) && examId.equals(held.getExamId());
     }
 
     private static <T> T found(Optional<T> row) {

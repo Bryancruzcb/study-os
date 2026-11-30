@@ -66,20 +66,22 @@ public class StudyController {
     }
 
     private Attempt record(Question question, AnswerRequest req) {
-        if (req.answerIndex() != null) {
+        // refused as the sender's mistake, not a server fault, and before any model is called: a page that
+        // queued this answer while it had no connection drops a refusal and would send a fault again for ever
+        AnswerCheck.refusal(question.type, req.answerIndex(), req.answerText(), req.selfCorrect())
+            .ifPresent(StudyController::refuse);
+        if (question.type == QuestionType.MC) {
             return studyService.answerMc(req.questionId(), req.answerIndex(), req.clientId());
         }
         // the student's own mark counts for a written answer only; on multiple choice it is not read at all
-        if (req.selfCorrect() != null && question.type == QuestionType.SHORT_ANSWER) {
+        if (req.selfCorrect() != null) {
             return studyService.answerSelfMarked(req.questionId(), req.answerText(), req.selfCorrect(), req.clientId());
         }
-        if (req.answerText() != null) {
-            return studyService.answerShort(req.questionId(), req.answerText(), req.clientId());
-        }
-        // refused as the sender's mistake, not a server fault: a page that queued this answer while it
-        // had no connection drops a refusal and would send a fault again for ever
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-            "That answer was empty. Pick an option or write an answer.");
+        return studyService.answerShort(req.questionId(), req.answerText(), req.clientId());
+    }
+
+    private static void refuse(String sentence) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, sentence);
     }
 
     @PostMapping("/attempts/{id}/override")

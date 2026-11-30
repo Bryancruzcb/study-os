@@ -6,7 +6,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.studyos.AppRoutesController;
 import com.studyos.PingController;
 import com.studyos.auth.SecurityConfig;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -92,7 +98,6 @@ class StaticCacheHeadersTest {
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(response.getContentAsString()).contains("<div id=\"root\">");
         assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-cache");
-        assertThat(response.getHeader(HttpHeaders.LAST_MODIFIED)).isNotNull();
         // the page is the first thing a browser asks for, so it still plants the token for the first write
         assertThat(response.getCookie("XSRF-TOKEN")).isNotNull();
     }
@@ -108,17 +113,80 @@ class StaticCacheHeadersTest {
         assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-cache");
     }
 
-    @Test
-    void aPageTheBrowserAlreadyHasIsA304WithNoBody() throws Exception {
-        String lastModified = served("/index.html").getHeader(HttpHeaders.LAST_MODIFIED);
+    // ---- whether the browser's copy is still good ------------------------------------------------
 
-        MockHttpServletResponse again = mvc.perform(get("/index.html").header(HttpHeaders.IF_MODIFIED_SINCE, lastModified))
+    private static String sha256(byte[] content) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/index.html", "/sw.js", "/manifest.webmanifest"})
+    void aFileAskedForEachTimeIsCheckedByItsContentsAndNeverByItsDate(String path) throws Exception {
+        MockHttpServletResponse response = served(path);
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        // the date is the jar's build time, which says nothing about which build the browser has
+        assertThat(response.getHeader(HttpHeaders.LAST_MODIFIED)).isNull();
+        assertThat(response.getHeader(HttpHeaders.ETAG))
+            .isEqualTo('"' + sha256(response.getContentAsByteArray()) + '"');
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/index.html", "/sw.js", "/manifest.webmanifest"})
+    void aCopyKeptFromANewerBuildIsNotMistakenForThisOne(String path) throws Exception {
+        // A browser kept the file from a build made tomorrow, and the host went back to this older one.
+        // Asked "changed since tomorrow?", a server that goes by dates says no and the browser keeps
+        // a page whose scripts this build does not have.
+        String tomorrow = DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC).plusDays(1));
+
+        MockHttpServletResponse again = mvc.perform(get(path).header(HttpHeaders.IF_MODIFIED_SINCE, tomorrow))
+            .andReturn().getResponse();
+
+        assertThat(again.getStatus()).isEqualTo(200);
+        assertThat(again.getContentAsByteArray()).isNotEmpty();
+    }
+
+    @Test
+    void aCopyOfDifferentContentsIsSentAgainWhole() throws Exception {
+        String otherBuild = '"' + sha256("another build's page".getBytes(StandardCharsets.UTF_8)) + '"';
+
+        MockHttpServletResponse again = mvc.perform(get("/index.html").header(HttpHeaders.IF_NONE_MATCH, otherBuild))
+            .andReturn().getResponse();
+
+        assertThat(again.getStatus()).isEqualTo(200);
+        assertThat(again.getContentAsString()).contains("<div id=\"root\">");
+        assertThat(again.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-cache");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/index.html", "/sw.js", "/manifest.webmanifest"})
+    void aFileTheBrowserAlreadyHasIsA304WithNoBody(String path) throws Exception {
+        String tag = served(path).getHeader(HttpHeaders.ETAG);
+
+        MockHttpServletResponse again = mvc.perform(get(path).header(HttpHeaders.IF_NONE_MATCH, tag))
             .andReturn().getResponse();
 
         assertThat(again.getStatus()).isEqualTo(304);
         assertThat(again.getContentAsByteArray()).isEmpty();
         // nothing that would tell the browser to throw its copy away
         assertThat(again.getHeader(HttpHeaders.CACHE_CONTROL)).isNull();
+    }
+
+    @Test
+    void theRootAndTheAppsRoutesAreCheckedTheSameWayAsThePage() throws Exception {
+        String tag = served("/index.html").getHeader(HttpHeaders.ETAG);
+
+        assertThat(page("/").getHeader(HttpHeaders.ETAG)).isEqualTo(tag);
+        assertThat(page("/courses/3/study").getHeader(HttpHeaders.ETAG)).isEqualTo(tag);
+        assertThat(page("/").getHeader(HttpHeaders.LAST_MODIFIED)).isNull();
+    }
+
+    @Test
+    void aHashedFileKeepsItsDateBecauseItsNameAlreadySaysWhatIsInIt() throws Exception {
+        MockHttpServletResponse response = served("/assets/index-BVJagvP2.js");
+
+        assertThat(response.getHeader(HttpHeaders.LAST_MODIFIED)).isNotNull();
+        assertThat(response.getHeader(HttpHeaders.ETAG)).isNull();
     }
 
     @Test

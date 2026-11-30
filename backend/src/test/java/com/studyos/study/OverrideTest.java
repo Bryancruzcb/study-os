@@ -15,6 +15,8 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 class OverrideTest {
     QuestionRepo questionRepo = mock(QuestionRepo.class);
@@ -47,6 +49,13 @@ class OverrideTest {
             new GradingService(new FakeAiClient()), examPlanner);
     }
 
+    /* an attempt the request cannot act on is the request's fault: a 409 with the reason for the page */
+    private static void assertConflict(String sentence, Runnable call) {
+        ResponseStatusException refused = assertThrows(ResponseStatusException.class, call::run);
+        assertEquals(HttpStatus.CONFLICT, refused.getStatusCode());
+        assertEquals(sentence, refused.getReason());
+    }
+
     @Test
     void overrideFlipsVerdictAndRecomputesFromSnapshot() {
         // grader said INCORRECT and the schedule was punished: interval 1, ease 2.3
@@ -73,7 +82,7 @@ class OverrideTest {
     @Test
     void overrideRejectsPending() {
         attempt.verdict = Verdict.PENDING;
-        assertThrows(IllegalStateException.class, () -> service.override(3L));
+        assertConflict("That answer has not been marked yet. Mark it yourself first.", () -> service.override(3L));
     }
 
     @Test
@@ -89,7 +98,7 @@ class OverrideTest {
     @Test
     void selfGradeRejectsResolved() {
         attempt.verdict = Verdict.CORRECT;
-        assertThrows(IllegalStateException.class, () -> service.selfGrade(3L, false));
+        assertConflict("That answer is already marked.", () -> service.selfGrade(3L, false));
     }
 
     @Test
@@ -142,7 +151,7 @@ class OverrideTest {
         newer.createdAt = Instant.parse("2026-09-01T13:00:00Z");
         when(attemptRepo.findTopByQuestionConceptIdOrderByCreatedAtDesc(5L)).thenReturn(Optional.of(newer));
 
-        assertThrows(IllegalStateException.class, () -> service.override(3L));
+        assertConflict("Only the newest answer on a topic can be changed.", () -> service.override(3L));
         assertEquals(Verdict.INCORRECT, attempt.verdict); // untouched
     }
 
@@ -158,7 +167,7 @@ class OverrideTest {
         newer.createdAt = Instant.parse("2026-09-01T13:00:00Z");
         when(attemptRepo.findTopByQuestionConceptIdOrderByCreatedAtDesc(5L)).thenReturn(Optional.of(newer));
 
-        assertThrows(IllegalStateException.class, () -> service.selfGrade(3L, true));
+        assertConflict("Only the newest answer on a topic can be changed.", () -> service.selfGrade(3L, true));
         assertEquals(Verdict.PENDING, attempt.verdict); // untouched
         verify(reviewStateRepo, never()).save(any());
     }
