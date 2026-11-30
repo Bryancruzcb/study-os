@@ -20,3 +20,14 @@ services:
         sync: false
       - key: APP_INVITE_CODE
         generateValue: true
+      # Keep-awake: inside these hours the server asks for its own /api/ping every 10 minutes, so
+      # once it is up the 15-minute idle stop does not come until the window ends. The free plan
+      # gives a workspace 750 instance hours a month, shared by every free service in it. 07:00
+      # to 01:00 is 18 hours a day, about 558 a month, which leaves room for visits in the small
+      # hours. A window of all 24 hours would use 744 and leave almost none. Equal ends, such as
+      # 00:00-00:00, turn it off. Render sets RENDER_EXTERNAL_URL itself, and that is the
+      # address the server asks. docs/DEPLOY.md has the rest.
+      - key: KEEP_AWAKE_WINDOW
+        value: "07:00-01:00"
+      - key: KEEP_AWAKE_ZONE
+        value: America/Los_Angeles

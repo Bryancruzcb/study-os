@@ -88,9 +88,11 @@ username and password.
 
 ## Things to know
 
-- A free Render service stops after 15 minutes without traffic. The next visit starts it
-  again, which takes about a minute, and Spring Boot adds its own start time on the free
-  plan's small CPU. The first page load after a quiet spell is slow; later ones are not.
+- A free Render service stops after 15 minutes without traffic, and the next visit waits
+  for it to start again. That wait was 82 to 112 seconds over 29 starts measured in
+  November 2026, before the changes in "A faster first load" below. Keep-awake now stops
+  the service from going idle between 07:00 and 01:00 Pacific time. Outside those hours the
+  first page load after a quiet spell is still slow; later ones are not.
 - Sign-ins last 14 days and survive the service stopping, because sessions are stored in
   the database.
 - A friend who forgets their password can reset it from the sign-in form. On the public host
@@ -106,6 +108,118 @@ username and password.
   extraction. HEIC photos, old .ppt/.doc files and spreadsheets are refused with a note on
   how to export them. The Docker image installs Carlito, Caladea and Liberation fonts so
   slides set in Calibri, Cambria, Arial or Times keep their layout when drawn.
+
+## A faster first load
+
+The server does four things about the wait for the first page. It keeps itself awake
+during the day, it starts faster, it lets the database sleep while it stays awake itself,
+and it lets the browser keep the files it already has. All four are on by default. This
+section says what each one does and how to change it.
+
+### Keep-awake
+
+Inside a daily window the server requests its own `/api/ping` every 10 minutes through its
+public address. Render counts that as traffic, so the service is never idle for 15 minutes
+and does not stop. `/api/ping` does not touch the database.
+
+- **The address.** Render sets `RENDER_EXTERNAL_URL` on every web service, and the server
+  uses that. With no address keep-awake is off, which is the case on your own machine, under
+  `docker compose` and in the tests. To use another address, such as a custom domain, set
+  `KEEP_AWAKE_URL`.
+- **The window.** `render.yaml` sets `KEEP_AWAKE_WINDOW` to `07:00-01:00` and
+  `KEEP_AWAKE_ZONE` to `America/Los_Angeles`. The window is two 24-hour times. The start is
+  inside it, the end is not, and an end earlier than the start runs through midnight.
+  Without the two variables the server uses `07:00-01:00` in UTC.
+- **To change the hours,** edit the two values in `render.yaml` and push to `master`.
+- **To turn it off,** set `KEEP_AWAKE_WINDOW` to a window with equal ends, such as
+  `00:00-00:00`.
+
+Keep-awake cannot start a stopped service, because a stopped server runs nothing. The first
+visit after 07:00 still waits for one start. From then until 01:00 the service stays up, and
+it stops about 15 minutes after the window ends.
+
+The hour budget: Render's free plan gives a workspace 750 instance hours a month, and a
+service uses them while it is running. 18 hours a day is 558 hours in a 31-day month. That
+leaves about 190 hours for visits outside the window, each of which keeps the service up
+for at least 15 minutes. A window of all 24 hours would use 744 hours and leave almost
+nothing. Render's documentation says that a workspace with no hours left has its free
+services suspended until the next month.
+
+The 750 hours are shared by every free web service in the workspace. A second free service
+that also stayed awake 18 hours a day would bring the total to 1,116 hours, which is over
+the limit. Before you add one, shorten this window or put one of the two in another
+workspace.
+
+At start the log has one line, `keep-awake: https://... every PT10M, 07:00 to 01:00
+America/Los_Angeles`. A request that fails writes one warning line, and the next one is
+tried 10 minutes later.
+
+### The class archive in the image
+
+Most of a start on the free plan's small CPU is the JVM loading and checking classes. The
+last stage of the `Dockerfile` unpacks the jar, starts the app once during the build with no
+database, and saves the classes it loaded in `app.jsa` (Java calls this class-data sharing).
+At a real start the JVM reads that file and skips most of that work.
+
+Measured on 2026-11-29 in a container held to a quarter of a CPU and 512 MB, the same image
+against the same database, on a laptop that was busy with other work:
+
+| Start | Spring's "Started in" line | Whole process |
+|---|---|---|
+| With the archive (4 starts) | 30 to 35 s | 37 to 53 s, median 45 |
+| Class sharing off, `-Xshare:off` (5 starts) | 64 to 128 s, median 67 | 67 to 131 s, median 73 |
+
+The whole-process column is the fair one. Reading the archive costs the JVM a few seconds
+before Spring begins, and "Started in" leaves those out. So the archive takes about a third
+off a start, not the half the first column suggests. With the archive, 14,319 of the 18,612
+classes a start loads came out of `app.jsa`. Render's share of a CPU is not a quarter of a
+laptop core, so expect the proportion to carry over, not the seconds. It has not been
+measured on Render.
+
+Things to know about it:
+
+- The archive is about 95 MB of the image, and the build takes about 20 seconds longer on a
+  laptop.
+- The JVM only takes an archive made by the same JVM, with the same flags, from the same
+  files. The build makes it under the image's own `JAVA_TOOL_OPTIONS`. If you set
+  `JAVA_TOOL_OPTIONS` on the host to something that changes how the JVM lays out memory,
+  the app still starts, but without the archive, at the old speed, and it says nothing.
+- To see whether a running service uses it, add ` -Xlog:cds` to `JAVA_TOOL_OPTIONS` (keep
+  the three flags from the `Dockerfile`) and look for `Mapped dynamic region` in the first
+  lines of the log. The build already checks this once: its last Java command asks for the
+  archive with `-Xshare:on`, which refuses to start without it.
+- The build starts the app with no database. The flags on that step turn off everything
+  that asks the database a question at start (Flyway, Hibernate's look at the schema, the
+  session tables). A later change that adds another such question will fail the build at
+  that step, and needs its own flag there.
+
+### Letting the database sleep
+
+Neon stops a free database after five minutes with nothing using it, and starts it again on
+the next connection. Keep-awake would defeat that if the server kept talking to the
+database while nobody was using the app, so `application.yml` keeps it quiet:
+
+- The connection pool holds at most 5 connections and keeps none open while idle. One that
+  has not been used for two minutes is closed (`spring.datasource.hikari.maximum-pool-size`,
+  `minimum-idle` and `idle-timeout`).
+- Expired sign-ins are deleted once an hour, not once a minute
+  (`spring.session.jdbc.cleanup-cron`). A sign-in still ends on time, because an expired one
+  is refused when it is used. Only its row stays up to an hour longer.
+
+So while nobody uses the app, the server asks the database nothing except that hourly
+sweep. The first request after the database stopped waits for it to start again.
+
+These settings are checked by the tests, but their effect on Neon has not been measured.
+After a few days, look at the project's compute hours in the Neon console.
+
+### What the browser keeps
+
+The files under `/assets` have a hash of their contents in their names, so the server lets
+any cache keep them for a year (`Cache-Control: public, max-age=31536000, immutable`). The
+page itself, `/sw.js` and `/manifest.webmanifest` go out as `no-cache`: the browser keeps
+them but asks each time whether they changed, and gets a short "not modified" answer when
+they did not. The icons may be kept for a day by the visitor's own browser. Every `/api`
+answer is still `no-store`.
 
 ## Schema and backups
 
