@@ -202,7 +202,13 @@ function MockDesk({ courseId, courseName, questions, exams }: {
   useLayoutEffect(() => {
     if (placed.current === place) return
     placed.current = place
-    landing.current?.focus()
+    const el = landing.current
+    if (!el) return
+    const had = document.activeElement === el
+    el.focus()
+    // focus() scrolls only when the caret moves. The prompt is one element for every question, so
+    // a move made with the caret already on it (Enter on a phone) is brought into view here
+    if (had) el.scrollIntoView?.({ block: 'nearest' })
   }, [place])
 
   function start(count: number, minutes: number) {

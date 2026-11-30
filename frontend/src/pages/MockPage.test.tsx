@@ -408,6 +408,24 @@ describe('the sitting', () => {
     expect(prompt()).toHaveFocus()
   })
 
+  test('a move made with the caret already on the prompt still brings the new question into view', async () => {
+    // jsdom has no scrolling, so the call is what is checked
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    try {
+      await start()
+      expect(prompt()).toHaveFocus()
+      scroll.mockClear()
+      fireEvent.keyDown(prompt(), { key: 'Enter' })
+      expect(prompt()).toHaveTextContent(written.prompt)
+      expect(scroll).toHaveBeenCalledTimes(1)
+      expect(scroll.mock.contexts[0]).toBe(prompt())
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
   test('a number key picks an option and Enter goes to the next question, but not while writing an answer', async () => {
     await start()
     fireEvent.keyDown(window, { key: '3' })
